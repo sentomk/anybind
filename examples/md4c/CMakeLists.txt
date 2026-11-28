@@ -27,6 +27,7 @@ set_target_properties(md4c_core PROPERTIES
 
 anybind_add_module(md4c md4c_binding.cpp)
 target_link_libraries(md4c PRIVATE md4c_core)
+anybind_generate_dts(md4c)  # writes build/md4c.d.ts
 set_target_properties(md4c PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}>"
 )

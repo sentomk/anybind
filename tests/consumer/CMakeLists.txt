@@ -7,3 +7,4 @@ execute_process(COMMAND node -p "require('anybind').cmakeModule"
                 COMMAND_ERROR_IS_FATAL ANY)
 include(${ANYBIND_CMAKE})
 anybind_add_module(example example.cpp)
+anybind_generate_dts(example)

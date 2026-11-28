@@ -60,7 +60,7 @@ with this?_ It ships only once every release criterion below is met.
          several times (worker threads, multiple contexts).
    - [x] Handle types for holding JS values in C++: `object`, `function`, persistent
          references.
-   - [ ] `.d.ts` generation at build time, without loading the `.node` (needed for
+   - [x] `.d.ts` generation at build time, without loading the `.node` (needed for
          cross-compilation, e.g. HarmonyOS or Android arm64 built on an x86 host).
      - Encoding signatures into a binary section at compile time does not work with the
        current API: export names (`m.def("add", ...)`), `arg` names and whether a

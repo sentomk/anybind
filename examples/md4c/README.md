@@ -13,11 +13,8 @@ cmake --build examples/md4c/build
 node examples/md4c/demo.mjs
 ```
 
-Generate TypeScript declarations:
-
-```sh
-node bin/anybind-stubgen.mjs examples/md4c/build/md4c.node examples/md4c/md4c.d.ts
-```
+The build also writes the TypeScript declarations to `examples/md4c/build/md4c.d.ts`
+(`anybind_generate_dts(md4c)` in `CMakeLists.txt`).
 
 ## Benchmark
 

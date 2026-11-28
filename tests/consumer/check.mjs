@@ -18,7 +18,17 @@ assert.throws(() => m.add("1", 2), {
   message: /argument 1: expected number/,
 });
 
-const dts = readFileSync(new URL("./example.d.ts", import.meta.url), "utf8");
-assert.match(dts, /export function add\(arg0: number, arg1: number\): number;/);
-assert.match(dts, /export function greet\(arg0: string\): string;/);
+// Build-time declarations (anybind_generate_dts) and the ones read from the
+// built addon (npx anybind-stubgen) must be the same.
+const built = readFileSync(
+  new URL("./build/example.d.ts", import.meta.url),
+  "utf8",
+);
+const loaded = readFileSync(new URL("./example.d.ts", import.meta.url), "utf8");
+assert.equal(built, loaded);
+assert.match(
+  built,
+  /export function add\(arg0: number, arg1: number\): number;/,
+);
+assert.match(built, /export function greet\(arg0: string\): string;/);
 console.log("consumer example OK");

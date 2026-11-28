@@ -30,6 +30,7 @@ execute_process(COMMAND node -p "require('anybind').cmakeModule"
                 OUTPUT_VARIABLE ANYBIND_CMAKE OUTPUT_STRIP_TRAILING_WHITESPACE)
 include(${ANYBIND_CMAKE})
 anybind_add_module(example example.cpp)
+anybind_generate_dts(example)   # writes build/example.d.ts during the build
 ```
 
 ```js
@@ -38,11 +39,17 @@ m.add(1, 2); // 3
 m.add("1", 2); // TypeError: argument 1: expected number
 ```
 
-```sh
-npx anybind-stubgen build/example.node example.d.ts
-# export function add(arg0: number, arg1: number): number;
-# export function greet(arg0: string): string;
+```ts
+// build/example.d.ts
+export function add(arg0: number, arg1: number): number;
+export function greet(arg0: string): string;
 ```
+
+`anybind_generate_dts` compiles the binding for the build host with a recording Node-API
+implementation and runs its initialization, so no JS runtime is needed and the addon itself
+can be cross-compiled (the generator then runs through `CMAKE_CROSSCOMPILING_EMULATOR`, or
+comes from a host build of the project). To read the declarations from a built addon
+instead, run `npx anybind-stubgen build/example.node example.d.ts`.
 
 ## Design goals
 
@@ -67,7 +74,7 @@ release criteria.
 ```sh
 npm ci
 npm test            # configures CMake, builds the test addons, runs node --test
-npm run check:dts   # type-checks the generated .d.ts files with tsc
+npm run check:dts   # type-checks the build-time .d.ts files with tsc (after npm test)
 ```
 
 Requires CMake ≥ 3.21, a C++17 compiler (MSVC or clang-cl on Windows), and Node.js ≥ 18.

@@ -43,7 +43,7 @@
     "test": "npm run build:test && node --test tests/basic.test.mjs tests/compile_fail.test.mjs",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "check:dts": "node tests/gen-dts.mjs && tsc -p tests/tsconfig.dts.json"
+    "check:dts": "tsc -p tests/tsconfig.dts.json"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",

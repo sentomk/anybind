@@ -128,7 +128,7 @@ jobs:
         if: runner.os != 'Linux'
         run: npx electron tests/electron-main.cjs
 
-  # The generated declarations must be valid TypeScript, on the newest
+  # The build-time declarations must be valid TypeScript, on the newest
   # compiler and on 5.6, the oldest one that accepts string export names.
   dts:
     runs-on: ubuntu-latest
@@ -143,8 +143,8 @@ jobs:
       - name: Type-check with TypeScript 5.6
         run: npx -y -p typescript@5.6 tsc -p tests/tsconfig.dts.json
 
-  # The md4c example: fetches md4c, builds it in Release, runs the demo and
-  # type-checks its generated declarations.
+  # The md4c example: fetches md4c, builds it in Release (which also generates
+  # its declarations at build time), runs the demo and type-checks them.
   example-md4c:
     strategy:
       fail-fast: false
@@ -160,8 +160,7 @@ jobs:
       - run: cmake -S examples/md4c -B examples/md4c/build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build examples/md4c/build --config Release
       - run: node examples/md4c/demo.mjs
-      - run: node bin/anybind-stubgen.mjs examples/md4c/build/md4c.node examples/md4c/md4c.d.ts
-      - run: npx tsc --noEmit --strict examples/md4c/md4c.d.ts
+      - run: npx tsc --noEmit --strict examples/md4c/build/md4c.d.ts
 
   # Installs the packed npm tarball into a fresh project and builds the README
   # example with it, as a user would.
