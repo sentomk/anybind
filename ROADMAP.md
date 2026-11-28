@@ -99,7 +99,11 @@ with this?_ It ships only once every release criterion below is met.
    - [ ] Ownership policies (take ownership, reference, reference-internal,
          `std::shared_ptr`)
    - [ ] Object identity: the same C++ object always maps to the same JS object
-   - [ ] Class declarations in the generated `.d.ts`, with C++ doc comments carried over
+   - [ ] Class declarations in the generated `.d.ts`
+   - [ ] Doc strings in the generated `.d.ts` as JSDoc: `anybind::doc("...")` on `def` and
+         `class_`, `"x"_a.doc("...")` for parameters. C++ comments cannot be carried over
+         by the library itself: the preprocessor strips them before anybind's code sees
+         anything, and matching them to bindings needs a separate source-parsing tool
 4. **Binary data and async**
    - [ ] Zero-copy `TypedArray` / `ArrayBuffer` / `Buffer` views
    - [ ] Run work on a thread pool and return a `Promise`
@@ -132,6 +136,8 @@ with this?_ It ships only once every release criterion below is met.
       templates
 - [ ] React Native (Node-API for Hermes)
 - [ ] C++20 coroutines ↔ `Promise`
+- [ ] Optional: extract C++ doc comments into `anybind::doc` strings with an external
+      source-parsing tool (libclang or Doxygen XML), if there is demand
 
 ## 0.3: advanced
 
