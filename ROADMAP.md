@@ -52,7 +52,7 @@ with this?_ It ships only once every release criterion below is met.
        how class names are known at build time.
      - Risks: deeply nested types may slow compilation or hit template depth limits, so
        prototype and measure first. The `ts::` nodes become public API (users need them
-       for custom casters in 0.3), so they are part of the 0.1 API review.
+       for custom casters later), so they are part of the 0.1 API review.
      - Done when: all existing types are migrated, the generated `.d.ts` is identical to
        today's, there are tests for nested types and for differing parameter/return
        types, and `npm test` and `biome ci` pass.
@@ -95,9 +95,14 @@ with this?_ It ships only once every release criterion below is met.
          first.
 3. **Classes**
    - [ ] `class_<T>`: constructors, methods, properties, static members
-   - [ ] Enums and inheritance
+   - [ ] Enums and inheritance. Enums are declared as a constant object plus a union of
+         its values (`export declare const Color: { readonly Red: 0; ... }` and
+         `export type Color = 0 | 1 | ...`), not as a TS `enum`, which breaks under
+         `isolatedModules` and `--erasableSyntaxOnly`. Single inheritance only.
    - [ ] Ownership policies (take ownership, reference, reference-internal,
-         `std::shared_ptr`)
+         `std::shared_ptr`). The default follows pybind11/nanobind's "automatic": a
+         returned raw pointer is owned by JS, an lvalue reference is copied, an rvalue
+         is moved.
    - [ ] Object identity: the same C++ object always maps to the same JS object
    - [ ] Class declarations in the generated `.d.ts`
    - [ ] Doc strings in the generated `.d.ts` as JSDoc: `anybind::doc("...")` on `def` and
@@ -125,28 +130,28 @@ with this?_ It ships only once every release criterion below is met.
       migration guide from `node-addon-api`
 - [ ] Public API review: the API shape should be stable at release, since breaking changes
       get expensive once users adopt it (including the `ts::` descriptor nodes)
-- [ ] Scope locked: anything not listed above goes to 0.2
+- [ ] Scope locked: anything not listed above goes to "Later"
 
 **Launch demo:** one `.node` file loaded in Node, Bun, Deno and Electron, the generated
 `.d.ts` with classes and overloads, and the code-size comparison with `node-addon-api`.
 
-## 0.2: distribution and ecosystem
+## Later
+
+Not tied to a version: these are candidates after 0.1, and the list will change.
 
 - [ ] `anybind` CLI: cross-platform prebuilds, per-platform npm packages, GitHub Actions
       templates
 - [ ] React Native (Node-API for Hermes)
 - [ ] C++20 coroutines ↔ `Promise`
-- [ ] Optional: extract C++ doc comments into `anybind::doc` strings with an external
-      source-parsing tool (libclang or Doxygen XML), if there is demand
-
-## 0.3: advanced
-
+- [ ] Multiple inheritance in `class_`
 - [ ] Sharing bound types between separate anybind addons
 - [ ] Documented public API for custom type casters
 - [ ] Finer-grained ownership and lifetime control
+- [ ] Optional: extract C++ doc comments into `anybind::doc` strings with an external
+      source-parsing tool (libclang or Doxygen XML), if there is demand
 
 ## Open questions
 
-- **HarmonyOS ArkTS: 0.1 or 0.2?** Worth pulling into 0.1 (with a HarmonyOS demo) if the
+- **HarmonyOS ArkTS: 0.1 or later?** Worth pulling into 0.1 (with a HarmonyOS demo) if the
   launch targets the Chinese and HarmonyOS developer community, where there is likely no
   comparable tool yet. The cost is more 0.1 work and a more complex CI.
