@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1346,9 +1347,13 @@ class type_registry {
   size_t size() const noexcept { return types_.size(); }
 
  private:
-  static uint64_t next_env_salt() noexcept {
-    static std::atomic<uint64_t> counter{0};
-    return 0x616e7962696e6400ULL ^ (counter.fetch_add(1, std::memory_order_relaxed) + 1);
+  static uint64_t next_env_salt() {
+    // Give independent addons a random starting salt, then advance once per environment.
+    static std::atomic<uint64_t> counter{[] {
+      std::random_device random;
+      return std::uniform_int_distribution<uint64_t>{}(random);
+    }()};
+    return counter.fetch_add(1, std::memory_order_relaxed);
   }
 
   /*
