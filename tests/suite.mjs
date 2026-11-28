@@ -538,7 +538,7 @@ export function registerTests(test) {
       assert.throws(() => handles.refFromValue(123));
     }
 
-    // Verify persistent refs held at worker exit are cleaned up cleanly.
+    handles.storeObject(obj);
     await new Promise((resolve, reject) => {
       const worker = new Worker(workerUrl, {
         workerData: { handlesPath },
@@ -552,6 +552,9 @@ export function registerTests(test) {
         }
       });
     });
+    assert.equal(handles.releaseWorkerRefs(), true);
+    assert.equal(handles.loadObject(), obj);
+    handles.clearObject();
   });
 
   test("converts std::string_view, std::optional, std::vector, and std::array", () => {

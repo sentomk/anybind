@@ -9,6 +9,14 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
+
+namespace {
+
+/* Written by the test worker and inspected by its parent after worker exit. */
+std::vector<anybind::ref<anybind::object>> worker_refs;
+
+}  // namespace
 
 ANYBIND_MODULE(test_handles, m) {
   using namespace anybind::literals;
@@ -112,6 +120,24 @@ ANYBIND_MODULE(test_handles, m) {
       "x"_a);
   m.def("clearCallback", [saved_fn] { saved_fn->reset(); });
 
+  m.def(
+      "keepRefsPastWorkerExit",
+      [](anybind::object obj) {
+        auto strong = anybind::ref<anybind::object>::strong(obj);
+        worker_refs.push_back(strong.clone());
+        worker_refs.push_back(anybind::ref<anybind::object>::weak(obj));
+        worker_refs.push_back(std::move(strong));
+      },
+      "obj"_a);
+  m.def("releaseWorkerRefs", [] {
+    if (worker_refs.size() != 3) return false;
+    for (const auto& ref : worker_refs) {
+      if (ref || ref.env() || ref.raw() || ref.get()) return false;
+    }
+    worker_refs.clear();
+    return true;
+  });
+
   // Direct `ref<T>` lifecycle checks (move, clone, refcount, weak, error paths).
   m.def(
       "checkRefLifecycle",
@@ -139,6 +165,10 @@ ANYBIND_MODULE(test_handles, m) {
         auto got_clone = cloned.get();
         expect("clone matches original", got_clone.has_value() && got_clone->strict_equals(obj));
         expect("clone has distinct napi_ref", cloned.raw() != r2.raw());
+
+        const auto clone_raw = cloned.raw();
+        r2 = std::move(cloned);
+        expect("move assignment replaces a live ref", !cloned && r2.raw() == clone_raw);
 
         // Refcount transitions: 1 -> 2 -> 1 -> 0 -> 1.
         expect("inc 1->2", r2.ref_count_inc() == 2);

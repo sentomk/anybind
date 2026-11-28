@@ -2251,6 +2251,87 @@ class function : public value {
   }
 };
 
+namespace detail {
+
+/* One cleanup hook per environment, shared by every ref<T> specialization. */
+class persistent_reference {
+  struct pool {
+    napi_env env = nullptr;
+    std::vector<persistent_reference*> live;
+
+    static void cleanup(void* data) noexcept {
+      auto& refs = *static_cast<pool*>(data);
+      while (!refs.live.empty()) refs.live.back()->reset();
+      refs.env = nullptr;
+    }
+
+    ~pool() noexcept {
+      if (env != nullptr) {
+        napi_remove_env_cleanup_hook(env, cleanup, this);
+        cleanup(this);
+      }
+    }
+  };
+
+ public:
+  persistent_reference() noexcept = default;
+
+  void create(napi_env env, napi_value value, uint32_t count) {
+    auto& refs = env_data<pool>(env);
+    if (refs.env == nullptr) {
+      check(env, napi_add_env_cleanup_hook(env, pool::cleanup, &refs));
+      refs.env = env;
+    }
+    check(env, napi_create_reference(env, value, count, &raw_));
+    try {
+      refs.live.push_back(this);
+    } catch (...) {
+      napi_delete_reference(env, raw_);
+      raw_ = nullptr;
+      throw;
+    }
+    pool_ = &refs;
+    index_ = refs.live.size() - 1;
+  }
+
+  persistent_reference(persistent_reference&& other) noexcept { *this = std::move(other); }
+
+  persistent_reference& operator=(persistent_reference&& other) noexcept {
+    if (this != &other) {
+      reset();
+      pool_ = std::exchange(other.pool_, nullptr);
+      raw_ = std::exchange(other.raw_, nullptr);
+      index_ = other.index_;
+      if (pool_) pool_->live[index_] = this;
+    }
+    return *this;
+  }
+
+  ~persistent_reference() noexcept { reset(); }
+
+  napi_env env() const noexcept { return pool_ ? pool_->env : nullptr; }
+  napi_ref raw() const noexcept { return raw_; }
+
+  void reset() noexcept {
+    if (!pool_) return;
+    auto& live = pool_->live;
+    // Fill the vacated slot with the last owner so removal stays constant-time.
+    live[index_] = live.back();
+    live[index_]->index_ = index_;
+    live.pop_back();
+    napi_delete_reference(pool_->env, raw_);
+    raw_ = nullptr;
+    pool_ = nullptr;
+  }
+
+ private:
+  pool* pool_ = nullptr;
+  napi_ref raw_ = nullptr;
+  size_t index_ = 0;
+};
+
+}  // namespace detail
+
 /**
  * Persistent RAII handle (`napi_ref`) that keeps a JS handle (`value`,
  * `object`, or `function`) valid across callback scopes.
@@ -2258,6 +2339,7 @@ class function : public value {
  * Move-only to keep ownership of the underlying `napi_ref` unambiguous; call
  * `clone()` to create an independent reference. Under Node-API 8, persistent
  * references support objects and functions (or a `value` holding one).
+ * When the owning environment shuts down, surviving refs become empty.
  */
 template <typename T = value>
 class ref {
@@ -2271,11 +2353,7 @@ class ref {
     if (!handle) {
       throw std::invalid_argument("anybind::ref: cannot reference an empty JS handle");
     }
-    napi_env env = handle.env();
-    napi_ref raw_ref = nullptr;
-    detail::check(env, napi_create_reference(env, handle.raw(), initial_refcount, &raw_ref));
-    env_ = env;
-    ref_ = raw_ref;
+    state_.create(handle.env(), handle.raw(), initial_refcount);
   }
 
   /** Creates a strong persistent reference (`refcount = 1`) preventing GC. */
@@ -2287,54 +2365,33 @@ class ref {
   ref(const ref&) = delete;
   ref& operator=(const ref&) = delete;
 
-  ref(ref&& other) noexcept : env_(other.env_), ref_(other.ref_) {
-    other.env_ = nullptr;
-    other.ref_ = nullptr;
-  }
+  ref(ref&&) noexcept = default;
+  ref& operator=(ref&&) noexcept = default;
 
-  ref& operator=(ref&& other) noexcept {
-    if (this != &other) {
-      reset();
-      env_ = other.env_;
-      ref_ = other.ref_;
-      other.env_ = nullptr;
-      other.ref_ = nullptr;
-    }
-    return *this;
-  }
-
-  ~ref() noexcept { reset(); }
-
-  explicit operator bool() const noexcept { return ref_ != nullptr; }
-  napi_env env() const noexcept { return env_; }
-  napi_ref raw() const noexcept { return ref_; }
+  explicit operator bool() const noexcept { return raw() != nullptr; }
+  napi_env env() const noexcept { return state_.env(); }
+  napi_ref raw() const noexcept { return state_.raw(); }
 
   /** Releases the underlying `napi_ref`, leaving this handle empty. */
-  void reset() noexcept {
-    if (ref_ != nullptr) {
-      napi_delete_reference(env_, ref_);
-      env_ = nullptr;
-      ref_ = nullptr;
-    }
-  }
+  void reset() noexcept { state_.reset(); }
 
   /**
    * Returns a scoped `T` handle if this reference is non-empty and still alive,
    * or `std::nullopt` if empty or garbage-collected (for weak references).
    */
   std::optional<T> get() const {
-    if (ref_ == nullptr) return std::nullopt;
+    if (!*this) return std::nullopt;
     napi_value val = nullptr;
-    detail::check(env_, napi_get_reference_value(env_, ref_, &val));
+    detail::check(env(), napi_get_reference_value(env(), raw(), &val));
     if (val == nullptr) return std::nullopt;
-    return T(env_, val);
+    return T(env(), val);
   }
 
   /** Increments the reference count and returns the new count. */
   uint32_t ref_count_inc() {
     require_ref();
     uint32_t count = 0;
-    detail::check(env_, napi_reference_ref(env_, ref_, &count));
+    detail::check(env(), napi_reference_ref(env(), raw(), &count));
     return count;
   }
 
@@ -2342,7 +2399,7 @@ class ref {
   uint32_t ref_count_dec() {
     require_ref();
     uint32_t count = 0;
-    detail::check(env_, napi_reference_unref(env_, ref_, &count));
+    detail::check(env(), napi_reference_unref(env(), raw(), &count));
     return count;
   }
 
@@ -2357,13 +2414,12 @@ class ref {
 
  private:
   void require_ref() const {
-    if (env_ == nullptr || ref_ == nullptr) {
+    if (!*this) {
       throw std::runtime_error("anybind::ref: attempted to use an empty reference");
     }
   }
 
-  napi_env env_ = nullptr;
-  napi_ref ref_ = nullptr;
+  detail::persistent_reference state_;
 };
 
 namespace detail {
