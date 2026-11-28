@@ -8,7 +8,5 @@
     "moduleResolution": "nodenext",
     "types": []
   },
-  "include": ["../build/tests/*.d.ts", "../index.d.ts"],
-  // Refers to class names whose declarations are not generated yet (0.1 step 3).
-  "exclude": ["../build/tests/test_registry.d.ts"]
+  "include": ["../build/tests/*.d.ts", "../index.d.ts"]
 }

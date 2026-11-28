@@ -98,12 +98,7 @@ ANYBIND_MODULE(test_registry, m) {
   napi_env env = m.env();
   auto& reg = type_registry::get(env);
 
-  // Attach a real persistent napi_ref so env teardown exercises ref cleanup.
-  napi_value proto = nullptr;
-  napi_ref alpha_ref = nullptr;
-  check(env, napi_create_object(env, &proto));
-  check(env, napi_create_reference(env, proto, 1, &alpha_ref));
-  reg.register_type<Alpha>(env, "Alpha", alpha_ref);
+  anybind::class_<Alpha>(m, "Alpha");
   reg.register_type<Beta>(env, "Beta");
 
   m.def("failures", [env] { return run_checks(env); });

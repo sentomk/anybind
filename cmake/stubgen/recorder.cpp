@@ -644,6 +644,28 @@ napi_status NAPI_CDECL napi_create_function(napi_env env, const char*, size_t, n
   return ok(env);
 }
 
+napi_status NAPI_CDECL napi_define_class(napi_env env, const char* name, size_t length,
+                                        napi_callback constructor, void* data, size_t count,
+                                        const napi_property_descriptor* properties,
+                                        napi_value* result) {
+  ANYBIND_STUBGEN_CHECK_ARG(env, name);
+  ANYBIND_STUBGEN_CHECK_ARG(env, result);
+  if (count > 0) ANYBIND_STUBGEN_CHECK_ARG(env, properties);
+  napi_value ctor = nullptr;
+  napi_status status = napi_create_function(env, name, length, constructor, data, &ctor);
+  if (status != napi_ok) return status;
+  napi_value prototype = env->make_object(env->object_prototype);
+  set_own(ctor, "prototype", prototype);
+  set_own(prototype, "constructor", ctor);
+  for (size_t i = 0; i < count; ++i) {
+    napi_value receiver = (properties[i].attributes & napi_static) ? ctor : prototype;
+    status = napi_define_properties(env, receiver, 1, &properties[i]);
+    if (status != napi_ok) return status;
+  }
+  *result = ctor;
+  return ok(env);
+}
+
 napi_status NAPI_CDECL napi_create_reference(napi_env env, napi_value value,
                                              uint32_t initial_refcount, napi_ref* result) {
   ANYBIND_STUBGEN_CHECK_ARG(env, value);

@@ -1329,6 +1329,13 @@ class type_registry {
     }
   }
 
+  /* Roll back a class whose constructor could not be published. */
+  void unregister_type(napi_env env, const type_info& info) noexcept {
+    if (info.ctor_ref) napi_delete_reference(env, info.ctor_ref);
+    const auto id = info.id;
+    types_.erase(id);
+  }
+
   template <typename T>
   type_info& register_type(napi_env env, std::string name, napi_ref ctor_ref = nullptr) {
     return register_type(env, type_id<intrinsic_t<T>>(), std::move(name), ctor_ref);
@@ -2730,10 +2737,11 @@ class module_ {
       detail::check(env_, napi_set_named_property(env_, exports_, export_name.c_str(), fn));
       entries_.push_back(export_entry{export_name, local_name_for(export_name), {sig}, raw_set});
     } else {
+      if (!it->set) throw std::runtime_error("anybind: export '" + export_name + "' is a class");
       it->set->add(std::move(record));
       it->signatures.push_back(std::move(sig));
     }
-    rebuild_dts();
+    dts_ = render_dts();
     return *this;
   }
 
@@ -2744,7 +2752,10 @@ class module_ {
   const std::string& dts() const { return dts_; }
 
  private:
-  /* One export name, with the TS signatures of its overloads in declaration order. */
+  template <typename T>
+  friend class class_;
+
+  /* A null overload set denotes a class. */
   struct export_entry {
     std::string name;
     /* Private declaration name, or empty if `name` can be declared directly. */
@@ -2760,26 +2771,78 @@ class module_ {
    * `export { local as name }`; the string form `export { local as "my-fn" }`
    * needs TypeScript 5.6 or later.
    */
-  std::string local_name_for(std::string_view export_name) {
-    if (detail::ts_is_ident(export_name) && !detail::ts_is_reserved_word(export_name)) return {};
+  std::string local_name_for(std::string_view export_name, bool needs_alias = false) const {
+    auto taken = [&](std::string_view candidate) {
+      return std::any_of(entries_.begin(), entries_.end(), [&](const export_entry& e) {
+        return (e.local.empty() ? e.name : e.local) == candidate;
+      });
+    };
+    if (!needs_alias && detail::ts_is_ident(export_name) &&
+        !detail::ts_is_reserved_word(export_name) && !taken(export_name))
+      return {};
     std::string base = "__anybind_";
     for (char c : export_name) {
       const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                       c == '_' || c == '$';
       base += ok ? c : '_';
     }
-    auto taken = [&](const std::string& candidate) {
-      return std::any_of(entries_.begin(), entries_.end(),
-                         [&](const export_entry& e) { return e.local == candidate; });
-    };
     std::string local = base;
     for (size_t n = 2; taken(local); ++n) local = base + "_" + std::to_string(n);
     return local;
   }
 
-  void rebuild_dts() {
-    dts_.clear();
+  void add_class(const char* name, const void* id, napi_callback construct) {
+    if (!name || !*name) throw std::invalid_argument("anybind: a class needs an export name");
+    if (std::string_view(name) == "__anybind_dts__" ||
+        std::any_of(entries_.begin(), entries_.end(),
+                    [&](const export_entry& e) { return e.name == name; })) {
+      throw std::runtime_error("anybind: export name '" + std::string(name) +
+                               "' is already in use");
+    }
+    // TypeScript also forbids these binding names in a class declaration.
+    constexpr std::string_view restricted[] = {
+        "any",        "arguments", "await",     "bigint",    "boolean", "eval",
+        "implements", "interface", "intrinsic", "let",       "never",   "number",
+        "object",     "package",   "private",   "protected", "public",  "static",
+        "string",     "symbol",    "undefined", "unknown",   "yield"};
+    bool needs_alias = false;
+    for (auto word : restricted) {
+      if (word == name) needs_alias = true;
+    }
+    auto local = local_name_for(name, needs_alias);
+    entries_.push_back(export_entry{name, std::move(local), {}, nullptr});
+    try {
+      auto declarations = render_dts();
+      const auto& entry = entries_.back();
+      std::string type_name = entry.local.empty() ? entry.name : entry.local;
+      napi_value ctor = nullptr;
+      detail::check(env_, napi_define_class(env_, name, NAPI_AUTO_LENGTH, construct, nullptr, 0,
+                                            nullptr, &ctor));
+      napi_ref ref = nullptr;
+      detail::check(env_, napi_create_reference(env_, ctor, 1, &ref));
+      auto& info = registry_->register_type(env_, id, std::move(type_name), ref);
+      try {
+        napi_property_descriptor desc{
+            name, nullptr, nullptr, nullptr, nullptr, ctor, napi_default_jsproperty, nullptr};
+        detail::check(env_, napi_define_properties(env_, exports_, 1, &desc));
+      } catch (...) {
+        registry_->unregister_type(env_, info);
+        throw;
+      }
+      dts_.swap(declarations);
+    } catch (...) {
+      entries_.pop_back();
+      throw;
+    }
+  }
+
+  std::string render_dts() const {
+    std::string out;
     for (const auto& e : entries_) {
+      if (!e.set) {
+        out += e.local.empty() ? "export class " + e.name : "declare class " + e.local;
+        out += " {\n  constructor();\n}\n";
+      }
       for (size_t i = 0; i < e.signatures.size(); ++i) {
         const std::string& sig = e.signatures[i];
         // C++ overloads can map to the same TS signature (`int` and `double` are
@@ -2788,20 +2851,21 @@ class module_ {
                       sig) != e.signatures.begin() + static_cast<ptrdiff_t>(i)) {
           continue;
         }
-        dts_ += e.local.empty() ? "export function " + e.name : "declare function " + e.local;
-        dts_ += sig;
+        out += e.local.empty() ? "export function " + e.name : "declare function " + e.local;
+        out += sig;
       }
       if (e.local.empty()) continue;
-      dts_ += "export { ";
-      dts_ += e.local;
-      dts_ += " as ";
+      out += "export { ";
+      out += e.local;
+      out += " as ";
       if (detail::ts_is_ident(e.name)) {
-        dts_ += e.name;
+        out += e.name;
       } else {
-        detail::ts_append_quoted(dts_, e.name);
+        detail::ts_append_quoted(out, e.name);
       }
-      dts_ += " };\n";
+      out += " };\n";
     }
+    return out;
   }
 
   napi_env env_;
@@ -2809,6 +2873,45 @@ class module_ {
   detail::type_registry* registry_;
   std::string dts_;
   std::vector<export_entry> entries_;
+};
+
+/** Exports a class with a public zero-argument constructor. Each JS instance owns one T. */
+template <typename T>
+class class_ {
+  static_assert(std::is_class_v<T> && std::is_same_v<T, detail::intrinsic_t<T>>,
+                "anybind::class_<T>: T must be an unqualified class type");
+  static_assert(std::is_default_constructible_v<T>,
+                "anybind::class_<T>: the zero-argument constructor must be accessible");
+
+ public:
+  class_(module_& m, const char* name) { m.add_class(name, detail::type_id<T>(), construct); }
+
+ private:
+  static napi_value construct(napi_env env, napi_callback_info cb) noexcept {
+    return detail::guard(env, [&] {
+      napi_value target = nullptr;
+      detail::check(env, napi_get_new_target(env, cb, &target));
+      // Some runtimes return a handle to JS undefined for an ordinary call.
+      napi_valuetype target_type = napi_undefined;
+      if (target) detail::check(env, napi_typeof(env, target, &target_type));
+      if (target_type == napi_undefined) {
+        throw type_error("anybind: class constructor must be called with new");
+      }
+
+      napi_value self = nullptr;
+      detail::check(env, napi_get_cb_info(env, cb, nullptr, nullptr, &self, nullptr));
+      auto* registry = detail::type_registry::try_get(env);
+      const auto* info = registry ? registry->find<T>() : nullptr;
+      if (!info) throw std::runtime_error("anybind: class is not registered in this environment");
+      auto instance = std::make_unique<T>();
+      detail::check(env, napi_type_tag_object(env, self, &info->tag));
+      detail::check(env, napi_wrap(env, self, instance.get(), finalize, nullptr, nullptr));
+      instance.release();
+      return self;
+    });
+  }
+
+  static void finalize(napi_env, void* data, void*) noexcept { delete static_cast<T*>(data); }
 };
 
 namespace detail {

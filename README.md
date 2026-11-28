@@ -51,6 +51,22 @@ can be cross-compiled (the generator then runs through `CMAKE_CROSSCOMPILING_EMU
 comes from a host build of the project). To read the declarations from a built addon
 instead, run `npx anybind-stubgen build/example.node example.d.ts`.
 
+## Classes
+
+Export a default-constructible C++ class with `class_<T>`:
+
+```cpp
+struct Counter { int count = 0; };
+
+ANYBIND_MODULE(example, m) {
+  anybind::class_<Counter>(m, "Counter");
+}
+```
+
+Each `new Counter()` creates a separate native instance. The JavaScript wrapper owns
+that instance and destroys it when collected or when its environment shuts down.
+The generated declaration is `export class Counter { constructor(); }`.
+
 ## Design goals
 
 - **Any runtime.** Uses only the ABI-stable Node-API C interface. No V8 internals, no
