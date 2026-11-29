@@ -13,9 +13,12 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <delayimp.h>
-#include <string.h>
+// delayimp.h uses types from windows.h, so this order must not be sorted.
+// clang-format off
 #include <windows.h>
+#include <delayimp.h>
+// clang-format on
+#include <string.h>
 
 static FARPROC WINAPI anybind_delay_load_hook(unsigned int event, DelayLoadInfo* info) {
   if (event != dliNotePreLoadLibrary) return nullptr;
