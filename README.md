@@ -128,6 +128,14 @@ npm run check:dts   # type-checks the build-time declarations
 npm run lint        # checks formatting and lint rules with Biome
 ```
 
+Setup enables the repository's pre-commit hook for this clone. If a custom
+hooks path or existing hooks are present, setup prints how to chain the check.
+The hook runs Biome on staged JS, TS, JSON and YAML files and clang-format on
+added or modified C++ lines. Fix reported issues and stage the intended changes.
+The hook uses the tools installed by setup, including when committing from an
+IDE. Rerun setup if you move Node.js. If you move the checkout, recreate its
+virtual environment at the new path.
+
 Use `clang-format -i path/to/file.cpp` for C++ sources. The CI declaration job
 builds and tests with the contributor toolchain. The platform matrix also tests
 the CMake and C++ compilers supplied by the runners.

@@ -1,9 +1,44 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 process.chdir(fileURLToPath(new URL("../", import.meta.url)));
+
+function enableHooks() {
+  const setting = spawnSync("git", ["config", "--get", "core.hooksPath"], {
+    encoding: "utf8",
+  });
+  if (setting.error) throw setting.error;
+  if (setting.status === 0) {
+    const path = setting.stdout.trim();
+    if (path !== ".githooks") {
+      console.log(
+        `Keeping core.hooksPath=${path}. To use the project check, call .githooks/pre-commit from your pre-commit hook.`,
+      );
+    }
+    return;
+  }
+  if (setting.status !== 1)
+    throw new Error(setting.stderr || "Could not read Git configuration.");
+
+  const dir = execFileSync("git", ["rev-parse", "--git-path", "hooks"], {
+    encoding: "utf8",
+  }).trim();
+  if (
+    existsSync(dir) &&
+    readdirSync(dir).some((name) => !name.endsWith(".sample"))
+  ) {
+    console.log(
+      `Keeping existing hooks in ${dir}. To use the project check, call .githooks/pre-commit from your pre-commit hook.`,
+    );
+    return;
+  }
+  execFileSync("git", ["config", "--local", "core.hooksPath", ".githooks"], {
+    stdio: "inherit",
+  });
+  console.log("Enabled the project pre-commit hook.");
+}
 
 function setup() {
   const node = readFileSync(".nvmrc", "utf8").trim();
@@ -46,6 +81,11 @@ function setup() {
 
 try {
   setup();
+  writeFileSync(
+    ".venv/anybind-node",
+    `${process.execPath.replaceAll("\\", "/")}\n`,
+  );
+  enableHooks();
   console.log("Developer tools installed in .venv and node_modules.");
 } catch (error) {
   console.error(error.message);

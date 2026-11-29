@@ -199,11 +199,18 @@ jobs:
           node check.mjs
 
   lint:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-      - run: npm ci
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: npm run setup:dev
       - run: npx biome ci .
+      - run: node --test tests/dev-hooks.test.mjs
