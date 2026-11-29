@@ -1137,6 +1137,11 @@ export function registerTests(test) {
           "  pick(value: number): string;",
           "  pick(later: Later): string;",
           '  "echo-later"(later: Later): Later;',
+          "  readonly serial: number;",
+          "  count: number;",
+          '  get "count-text"(): number;',
+          '  set "count-text"(value: string);',
+          "  readonly later: Later;",
           "}",
           "",
         ].join("\n"),
@@ -1200,6 +1205,57 @@ export function registerTests(test) {
         name: "TypeError",
         message: /instance of Counter as this/,
       });
+    }
+  });
+
+  test("reads and writes native state through prototype accessors", () => {
+    const { Counter, Sample } = require(
+      fileURLToPath(
+        new URL("../build/tests/test_classes.node", import.meta.url),
+      ),
+    );
+    const first = new Counter();
+    const second = new Counter();
+    assert.equal(first.serial, first.id());
+    assert.equal(
+      Object.getOwnPropertyDescriptor(Counter.prototype, "serial").set,
+      undefined,
+    );
+    assert.throws(() => {
+      first.serial = 0;
+    }, TypeError);
+    const desc = Object.getOwnPropertyDescriptor(Counter.prototype, "count");
+    assert.equal(desc.enumerable, false);
+    assert.equal(desc.configurable, true);
+    assert.ok(!Object.hasOwn(first, "count"));
+    first.count = 7;
+    assert.equal(first.value(), 7);
+    first.add(1);
+    assert.equal(first.count, 8);
+    assert.equal(desc.set.call(second, 12), undefined);
+    assert.equal(desc.get.call(second), 12);
+    first["count-text"] = "23";
+    assert.equal(first["count-text"], 23);
+    assert.throws(() => {
+      first.count = "bad";
+    }, TypeError);
+    assert.throws(
+      () => {
+        first.count = -1;
+      },
+      { name: "TypeError", message: "negative count" },
+    );
+    assert.equal(first.count, 23);
+    assert.equal(second.count, 12);
+    for (const receiver of [{}, Object.create(first), new Sample(1)]) {
+      assert.throws(
+        () => desc.get.call(receiver),
+        /instance of Counter as this/,
+      );
+      assert.throws(
+        () => desc.set.call(receiver, "bad"),
+        /instance of Counter as this/,
+      );
     }
   });
 

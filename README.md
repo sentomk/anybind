@@ -59,6 +59,8 @@ Export a default-constructible C++ class with `class_<T>`:
 struct Counter {
   void add(int delta) { count += delta; }
   int value() const { return count; }
+  void set_value(int next) { count = next; }
+  bool empty() const { return count == 0; }
 
  private:
   int count = 0;
@@ -68,7 +70,8 @@ ANYBIND_MODULE(example, m) {
   using namespace anybind::literals;
   anybind::class_<Counter>(m, "Counter")
       .def("add", &Counter::add, "delta"_a = 1)
-      .def("value", &Counter::value);
+      .def_property("value", &Counter::value, &Counter::set_value)
+      .def_property_readonly("empty", &Counter::empty);
 }
 ```
 
@@ -82,9 +85,14 @@ For an overloaded C++ member, use `static_cast` to select each member pointer.
 export class Counter {
   constructor();
   add(delta?: number): void;
-  value(): number;
+  value: number;
+  readonly empty: boolean;
 }
 ```
+
+Reading `counter.value` calls the getter and assigning `counter.value = 3` calls the
+setter on that instance. A getter and setter with different JavaScript types generate
+separate TypeScript `get` and `set` declarations.
 
 To bind a constructor with parameters, give its C++ argument types with
 `init<Args...>{}`. Append overloads with `.def()`:

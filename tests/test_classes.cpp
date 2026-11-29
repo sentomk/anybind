@@ -23,6 +23,12 @@ struct Counter {
   int get_id() const { return id; }
   void add(int delta) { count += delta; }
   int value() const noexcept { return count; }
+  void set_count(int next) {
+    if (next < 0) throw anybind::type_error("negative count");
+    count = next;
+  }
+  void set_text(std::string_view text) { set_count(std::stoi(std::string(text))); }
+  Later get_later() const { return {}; }
   std::string pick(int value) const {
     if (value < 0) throw anybind::type_error("negative counter argument");
     return "int";
@@ -89,7 +95,11 @@ ANYBIND_MODULE(test_classes, m) {
       .def("add", &Counter::add, "delta"_a = 1)
       .def("value", &Counter::value)
       .def("pick", static_cast<std::string (Counter::*)(int) const>(&Counter::pick), "value"_a)
-      .def("echo-later", &Counter::echo, "later"_a);
+      .def("echo-later", &Counter::echo, "later"_a)
+      .def_property_readonly("serial", &Counter::get_id)
+      .def_property("count", &Counter::value, &Counter::set_count)
+      .def_property("count-text", &Counter::value, &Counter::set_text)
+      .def_property_readonly("later", &Counter::get_later);
   // A rejected binding must leave both the exports and the declarations usable.
   try {
     anybind::class_<Counter>(m, "broken-class");
@@ -106,6 +116,18 @@ ANYBIND_MODULE(test_classes, m) {
   try {
     counter.def("constructor", &Counter::value);
     throw std::logic_error("method replaced the class constructor");
+  } catch (const std::invalid_argument&) {
+  }
+  for (const char* name : {"count", "add", "constructor"}) {
+    try {
+      counter.def_property_readonly(name, &Counter::get_id);
+      throw std::logic_error("property replaced an existing class member");
+    } catch (const std::invalid_argument&) {
+    }
+  }
+  try {
+    counter.def("serial", &Counter::value);
+    throw std::logic_error("method replaced a property");
   } catch (const std::invalid_argument&) {
   }
   anybind::class_<Broken>(m, "broken-class");

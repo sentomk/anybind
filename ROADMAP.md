@@ -100,7 +100,9 @@ with this?_ It ships only once every release criterion below is met.
          Constructors use the same argument conversion and overload selection as free functions.
    - [x] Matching build-time and runtime `.d.ts` class declarations with constructor overloads.
    - [x] Instance methods, including `const` methods and overloads, with TypeScript declarations.
-   - [ ] Instance properties and static members, with TypeScript declarations.
+   - [x] Read-only and writable instance properties with getter and setter bindings.
+         TypeScript declarations preserve distinct read and write types.
+   - [ ] Static members, with TypeScript declarations.
    - [ ] Enums and inheritance. Enums are declared as a constant object plus a union of
          its values (`export declare const Color: { readonly Red: 0; ... }` and
          `export type Color = 0 | 1 | ...`), not as a TS `enum`, which breaks under

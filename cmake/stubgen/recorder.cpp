@@ -35,7 +35,7 @@ struct napi_value__ {
   bool is_array = false;
   uint32_t length = 0;
   napi_value prototype = nullptr;
-  /* Own string-keyed properties, in insertion order. */
+  /* Own string-keyed properties, in insertion order. A null value marks an accessor. */
   std::vector<std::pair<std::string, napi_value>> properties;
 };
 
@@ -166,6 +166,26 @@ void set_own(napi_value object, const std::string& key, napi_value value) {
   }
 }
 
+/* The recorder can register native accessors, but cannot execute their callbacks. */
+napi_status read_property(napi_env env, napi_value object, const std::string& name,
+                          napi_value* result) {
+  napi_value value = lookup(env, object, name);
+  if (!value)
+    return fail(env, napi_generic_failure,
+                "cannot read accessor '" + name + "' during .d.ts stub generation");
+  *result = value;
+  return ok(env);
+}
+
+napi_status write_property(napi_env env, napi_value object, const std::string& name,
+                           napi_value value) {
+  if (!lookup(env, object, name))
+    return fail(env, napi_generic_failure,
+                "cannot write accessor '" + name + "' during .d.ts stub generation");
+  set_own(object, name, value);
+  return ok(env);
+}
+
 napi_value make_string(napi_env env, std::string s) {
   napi_value v = env->make(napi_string);
   v->string = std::move(s);
@@ -238,7 +258,7 @@ napi_value create_object(napi_env env) { return env->make_object(env->object_pro
 bool get_own_string(napi_env, napi_value object, const char* name, std::string* out) {
   if (!is_object_like(object)) return false;
   napi_value* found = find_own(object, name);
-  if (found == nullptr || (*found)->type != napi_string) return false;
+  if (found == nullptr || *found == nullptr || (*found)->type != napi_string) return false;
   *out = (*found)->string;
   return true;
 }
@@ -250,7 +270,7 @@ bool take_exception(napi_env env, std::string* message) {
   env->exception = nullptr;
   if (is_object_like(error)) {
     napi_value msg = lookup(env, error, "message");
-    *message = msg->type == napi_string ? msg->string : "(no message)";
+    *message = msg && msg->type == napi_string ? msg->string : "(no message)";
   } else if (error != nullptr && error->type == napi_string) {
     *message = error->string;
   } else {
@@ -515,8 +535,7 @@ napi_status NAPI_CDECL napi_set_property(napi_env env, napi_value object, napi_v
   if (!key_to_string(key, &name)) {
     return fail(env, napi_name_expected, "Only string and number keys are supported");
   }
-  set_own(object, name, value);
-  return ok(env);
+  return write_property(env, object, name, value);
 }
 
 napi_status NAPI_CDECL napi_get_property(napi_env env, napi_value object, napi_value key,
@@ -528,8 +547,7 @@ napi_status NAPI_CDECL napi_get_property(napi_env env, napi_value object, napi_v
   if (!key_to_string(key, &name)) {
     return fail(env, napi_name_expected, "Only string and number keys are supported");
   }
-  *result = lookup(env, object, name);
-  return ok(env);
+  return read_property(env, object, name, result);
 }
 
 napi_status NAPI_CDECL napi_has_property(napi_env env, napi_value object, napi_value key,
@@ -570,8 +588,7 @@ napi_status NAPI_CDECL napi_set_named_property(napi_env env, napi_value object,
   ANYBIND_STUBGEN_CHECK_ARG(env, utf8name);
   ANYBIND_STUBGEN_CHECK_ARG(env, value);
   if (!is_object_like(object)) return fail(env, napi_object_expected, "An object was expected");
-  set_own(object, utf8name, value);
-  return ok(env);
+  return write_property(env, object, utf8name, value);
 }
 
 napi_status NAPI_CDECL napi_get_named_property(napi_env env, napi_value object,
@@ -580,8 +597,7 @@ napi_status NAPI_CDECL napi_get_named_property(napi_env env, napi_value object,
   ANYBIND_STUBGEN_CHECK_ARG(env, utf8name);
   ANYBIND_STUBGEN_CHECK_ARG(env, result);
   if (!is_object_like(object)) return fail(env, napi_object_expected, "An object was expected");
-  *result = lookup(env, object, utf8name);
-  return ok(env);
+  return read_property(env, object, utf8name, result);
 }
 
 napi_status NAPI_CDECL napi_set_element(napi_env env, napi_value object, uint32_t index,
@@ -589,8 +605,7 @@ napi_status NAPI_CDECL napi_set_element(napi_env env, napi_value object, uint32_
   ANYBIND_STUBGEN_CHECK_ARG(env, object);
   ANYBIND_STUBGEN_CHECK_ARG(env, value);
   if (!is_object_like(object)) return fail(env, napi_object_expected, "An object was expected");
-  set_own(object, std::to_string(index), value);
-  return ok(env);
+  return write_property(env, object, std::to_string(index), value);
 }
 
 napi_status NAPI_CDECL napi_get_element(napi_env env, napi_value object, uint32_t index,
@@ -598,8 +613,7 @@ napi_status NAPI_CDECL napi_get_element(napi_env env, napi_value object, uint32_
   ANYBIND_STUBGEN_CHECK_ARG(env, object);
   ANYBIND_STUBGEN_CHECK_ARG(env, result);
   if (!is_object_like(object)) return fail(env, napi_object_expected, "An object was expected");
-  *result = lookup(env, object, std::to_string(index));
-  return ok(env);
+  return read_property(env, object, std::to_string(index), result);
 }
 
 napi_status NAPI_CDECL napi_define_properties(napi_env env, napi_value object,
@@ -618,8 +632,8 @@ napi_status NAPI_CDECL napi_define_properties(napi_env env, napi_value object,
     }
     napi_value value = p.value;
     if (p.getter != nullptr || p.setter != nullptr) {
-      return fail(env, napi_generic_failure,
-                  "accessor properties are not supported during .d.ts stub generation");
+      set_own(object, name, nullptr);
+      continue;
     }
     if (p.method != nullptr) {
       napi_status status =

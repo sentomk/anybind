@@ -1281,6 +1281,8 @@ struct type_info {
   std::string name;
   napi_type_tag tag{0, 0};
   napi_ref ctor_ref = nullptr;
+  // JS can retain an accessor function after its prototype property is deleted.
+  std::vector<std::shared_ptr<void>> accessors;
 };
 
 /*
@@ -1511,6 +1513,8 @@ template <typename R, typename... A>
 struct function_traits<R (*)(A...)> {
   using return_type = R;
   using args = type_list<A...>;
+  template <size_t I>
+  using arg_type = std::tuple_element_t<I, std::tuple<A...>>;
   static constexpr size_t arity = sizeof...(A);
 };
 template <typename R, typename... A>
@@ -1783,7 +1787,7 @@ std::tuple<storage_t<A>...> load_args([[maybe_unused]] napi_env env,
       load_arg<intrinsic_t<A>>(env, argv, argc, I, std::get<I>(slots))...};
 }
 
-/* Only unwrap a receiver tagged for the method's class in this environment. */
+/* Only unwrap a receiver tagged for the bound class in this environment. */
 inline void* unwrap_instance(napi_env env, napi_value self, const void* class_id) {
   const auto* reg = type_registry::try_get(env);
   const auto* info = reg ? reg->find(class_id) : nullptr;
@@ -1826,6 +1830,37 @@ napi_value invoke_to_js(napi_env env, F& fn, A&&... args) {
                                                         std::invoke(fn, std::forward<A>(args)...));
   }
 }
+
+/* Node-API passes the same callback data to both halves of an accessor. */
+template <typename Owner, typename Getter, typename Setter>
+struct property_accessors {
+  Getter getter;
+  Setter setter;
+
+  template <bool Write>
+  static napi_value invoke(napi_env env, napi_callback_info info) {
+    return guard(env, [&] {
+      napi_value self = nullptr;
+      napi_value value = nullptr;
+      size_t argc = Write ? 1 : 0;
+      void* data = nullptr;
+      check(env, napi_get_cb_info(env, info, &argc, &value, &self, &data));
+      auto& instance = *static_cast<Owner*>(unwrap_instance(env, self, type_id<Owner>()));
+      auto& property = *static_cast<property_accessors*>(data);
+      if constexpr (Write) {
+        if (!argc) throw type_error("anybind: property setter requires a value");
+        using A = typename function_traits<Setter>::template arg_type<0>;
+        storage_t<A> stored = type_caster<intrinsic_t<A>>::from_js(env, value);
+        (void)std::invoke(property.setter, instance, forward_arg<A>(stored));
+        napi_value undefined;
+        check(env, napi_get_undefined(env, &undefined));
+        return undefined;
+      } else {
+        return invoke_to_js(env, property.getter, instance);
+      }
+    });
+  }
+};
 
 template <typename F, typename Owner = void>
 struct function_call {
@@ -2927,8 +2962,7 @@ class module_ {
           export_name, local_name_for(export_name), {{std::move(sig)}, raw_set}, nullptr, {}});
       dts_ = render_dts();
     } else {
-      if (it->class_id)
-        throw std::runtime_error("anybind: export '" + export_name + "' is a class");
+      if (it->type) throw std::runtime_error("anybind: export '" + export_name + "' is a class");
       append_overload(it->binding, std::move(record));
     }
     return *this;
@@ -2962,12 +2996,21 @@ class module_ {
     detail::overload_set* set;
   };
 
-  struct method_entry {
-    std::string name;
-    overload_binding binding;
+  struct method_binding {
+    overload_binding overloads;
     // Keep the callback data alive while the builder can add overloads, even
     // if addon initialization replaces or removes the prototype property.
     std::shared_ptr<ref<function>> keep_alive;
+  };
+
+  struct property_types {
+    std::string read;
+    std::string write;  // Empty for a read-only property.
+  };
+
+  struct class_member {
+    std::string name;
+    std::variant<method_binding, property_types> binding;
   };
 
   struct export_entry {
@@ -2975,8 +3018,8 @@ class module_ {
     /* Private declaration name, or empty if `name` can be declared directly. */
     std::string local;
     overload_binding binding;
-    const void* class_id;  // Null for a free function.
-    std::vector<method_entry> methods;
+    detail::type_info* type;  // Null for a free function.
+    std::vector<class_member> members;
   };
 
   /* Class names are resolved when the declarations are rendered (`render_dts`). */
@@ -3050,9 +3093,9 @@ class module_ {
     auto sig = record->signature;
     constructors->add(std::move(record));
     entries_.push_back(
-        export_entry{name, std::move(local), {{std::move(sig)}, constructors.get()}, id, {}});
+        export_entry{name, std::move(local), {{std::move(sig)}, constructors.get()}, nullptr, {}});
     try {
-      const auto& entry = entries_.back();
+      auto& entry = entries_.back();
       std::string type_name = entry.local.empty() ? entry.name : entry.local;
       napi_value ctor = nullptr;
       detail::check(env_,
@@ -3064,6 +3107,7 @@ class module_ {
       napi_ref ref = nullptr;
       detail::check(env_, napi_create_reference(env_, ctor, 1, &ref));
       auto& info = registry_->register_type(env_, id, std::move(type_name), ref);
+      entry.type = &info;
       try {
         auto declarations = render_dts();
         napi_property_descriptor desc{
@@ -3081,43 +3125,89 @@ class module_ {
     return entries_.size() - 1;
   }
 
-  void add_method(size_t index, const char* name, std::unique_ptr<detail::overload_base> record) {
-    if (!name || !*name || std::string_view(name) == "constructor") {
+  static class_member* find_member(export_entry& entry, const char* name) {
+    if (!name || !*name || std::string_view(name) == "constructor")
       throw std::invalid_argument(
-          "anybind: a method needs a non-empty name other than 'constructor'");
+          "anybind: a class member needs a non-empty name other than 'constructor'");
+    for (auto& member : entry.members) {
+      if (member.name == name) return &member;
     }
-    auto& entry = entries_[index];
-    auto& methods = entry.methods;
-    for (auto& method : methods) {
-      if (method.name == name) {
-        append_overload(method.binding, std::move(record));
-        return;
-      }
-    }
-    const auto* info = registry_->find(entry.class_id);
+    return nullptr;
+  }
+
+  void define_member(export_entry& entry, class_member member, const napi_property_descriptor& desc,
+                     std::shared_ptr<void> accessors = {}) {
     napi_value ctor = nullptr;
     napi_value proto = nullptr;
-    detail::check(env_, napi_get_reference_value(env_, info->ctor_ref, &ctor));
+    detail::check(env_, napi_get_reference_value(env_, entry.type->ctor_ref, &ctor));
     detail::check(env_, napi_get_named_property(env_, ctor, "prototype", &proto));
-
-    auto set = std::make_unique<detail::overload_set>();
-    set->name = entry.name + "." + name;
-    set->receiver_type = entry.class_id;
-    overload_binding binding{{record->signature}, set.get()};
-    set->add(std::move(record));
-    napi_value fn = detail::create_js_function(env_, name, std::move(set));
-    methods.push_back(
-        {name, std::move(binding), std::make_shared<ref<function>>(function(env_, fn))});
+    entry.members.push_back(std::move(member));
     try {
       auto declarations = render_dts();
-      napi_property_descriptor desc{
-          name, nullptr, nullptr, nullptr, nullptr, fn, napi_default_method, nullptr};
+      // A replacement prototype can expose the accessor functions even if its
+      // defineProperty trap throws. Their callback data must survive that call.
+      if (accessors) entry.type->accessors.push_back(std::move(accessors));
       detail::check(env_, napi_define_properties(env_, proto, 1, &desc));
       dts_.swap(declarations);
     } catch (...) {
-      methods.pop_back();
+      entry.members.pop_back();
       throw;
     }
+  }
+
+  void add_method(size_t index, const char* name, std::unique_ptr<detail::overload_base> record) {
+    auto& entry = entries_[index];
+    if (auto* member = find_member(entry, name)) {
+      if (auto* method = std::get_if<method_binding>(&member->binding)) {
+        append_overload(method->overloads, std::move(record));
+        return;
+      }
+      throw std::invalid_argument("anybind: class member '" + member->name +
+                                  "' is already a property");
+    }
+    auto set = std::make_unique<detail::overload_set>();
+    set->name = entry.name + "." + name;
+    set->receiver_type = entry.type->id;
+    overload_binding binding{{record->signature}, set.get()};
+    set->add(std::move(record));
+    napi_value fn = detail::create_js_function(env_, name, std::move(set));
+    method_binding method{std::move(binding), std::make_shared<ref<function>>(function(env_, fn))};
+    napi_property_descriptor desc{
+        name, nullptr, nullptr, nullptr, nullptr, fn, napi_default_method, nullptr};
+    define_member(entry, {name, std::move(method)}, desc);
+  }
+
+  template <typename Owner, typename Getter, typename Setter>
+  void add_property(size_t index, const char* name, Getter getter, Setter setter) {
+    using G = detail::function_traits<Getter>;
+    static_assert(std::is_member_function_pointer_v<Getter> && G::arity == 0 &&
+                      !std::is_void_v<typename G::return_type>,
+                  "anybind: a property getter must be a member function taking no arguments and "
+                  "returning a value");
+    auto& entry = entries_[index];
+    if (find_member(entry, name))
+      throw std::invalid_argument("anybind: class member '" + std::string(name) +
+                                  "' is already bound");
+    if (!getter) throw std::invalid_argument("anybind: null property getter");
+
+    using accessors = detail::property_accessors<Owner, Getter, Setter>;
+    auto callbacks = std::make_shared<accessors>(accessors{getter, setter});
+    auto ctx = ts_context();
+    property_types types{
+        detail::ts_format<detail::ts_of<typename G::return_type>>(detail::ts_dir::out, ctx), {}};
+    napi_property_descriptor desc{
+        name,    nullptr, nullptr,           accessors::template invoke<false>,
+        nullptr, nullptr, napi_configurable, callbacks.get()};
+    if constexpr (!std::is_same_v<Setter, decltype(nullptr)>) {
+      using S = detail::function_traits<Setter>;
+      static_assert(std::is_member_function_pointer_v<Setter> && S::arity == 1,
+                    "anybind: a property setter must be a member function taking one argument");
+      if (!setter) throw std::invalid_argument("anybind: null property setter");
+      types.write = detail::ts_format<detail::ts_of<typename S::template arg_type<0>>>(
+          detail::ts_dir::in, ctx);
+      desc.setter = accessors::template invoke<true>;
+    }
+    define_member(entry, {name, std::move(types)}, desc, std::move(callbacks));
   }
 
   static void append_signatures(std::string& out, const std::string& prefix,
@@ -3132,18 +3222,29 @@ class module_ {
   std::string render_dts() const {
     std::string out;
     for (const auto& e : entries_) {
-      if (e.class_id) {
+      if (e.type) {
         out += e.local.empty() ? "export class " + e.name : "declare class " + e.local;
         out += " {\n";
         append_signatures(out, "  constructor", e.binding);
-        for (const auto& method : e.methods) {
-          std::string prefix = "  ";
-          if (detail::ts_is_ident(method.name)) {
-            prefix += method.name;
+        for (const auto& member : e.members) {
+          std::string name;
+          if (detail::ts_is_ident(member.name))
+            name = member.name;
+          else
+            detail::ts_append_quoted(name, member.name);
+          if (const auto* method = std::get_if<method_binding>(&member.binding)) {
+            append_signatures(out, "  " + name, method->overloads);
           } else {
-            detail::ts_append_quoted(prefix, method.name);
+            const auto& types = std::get<property_types>(member.binding);
+            if (types.write.empty()) {
+              out += "  readonly " + name + ": " + types.read + ";\n";
+            } else if (types.read == types.write) {
+              out += "  " + name + ": " + types.read + ";\n";
+            } else {
+              out += "  get " + name + "(): " + types.read + ";\n";
+              out += "  set " + name + "(value: " + types.write + ");\n";
+            }
           }
-          append_signatures(out, prefix, method.binding);
         }
         out += "}\n";
       } else {
@@ -3206,6 +3307,22 @@ class class_ {
     if (!method) throw std::invalid_argument("anybind: null member function pointer");
     auto record = module_ref_.make_function<T>(method, std::forward<Extra>(extra)...);
     module_ref_.add_method(index_, name, std::move(record));
+    return *this;
+  }
+
+  /** Binds a read-only prototype property to a zero-argument getter. */
+  template <typename Getter>
+  class_& def_property_readonly(const char* name, Getter getter) {
+    module_ref_.add_property<T>(index_, name, getter, nullptr);
+    return *this;
+  }
+
+  /** Binds a prototype property to a getter and a single-argument setter. */
+  template <typename Getter, typename Setter>
+  class_& def_property(const char* name, Getter getter, Setter setter) {
+    static_assert(std::is_member_function_pointer_v<Setter>,
+                  "anybind::class_::def_property: expected a setter member function");
+    module_ref_.add_property<T>(index_, name, getter, setter);
     return *this;
   }
 
