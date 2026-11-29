@@ -74,6 +74,10 @@ static std::string run_checks(napi_env env) {
            alpha->tag.upper != beta->tag.upper && alpha->tag.upper != 0 && beta->tag.upper != 0);
   }
 
+  // The salt fallback, used when std::random_device throws, mixes its inputs.
+  const uint64_t fallback = type_registry::fallback_salt();
+  expect("fallback salt is mixed", fallback != 0 && fallback != 0x9e3779b97f4a7c15ULL);
+
   // Duplicate registration must fail without leaking a newly created ref.
   napi_value dummy = nullptr;
   napi_ref dup_ref = nullptr;

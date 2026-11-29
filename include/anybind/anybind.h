@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <exception>
 #include <functional>
@@ -1383,13 +1384,42 @@ class type_registry {
  private:
   static uint64_t next_env_salt() {
     // Give independent addons a random starting salt, then advance once per environment.
-    static std::atomic<uint64_t> counter{[] {
-      std::random_device random;
-      return std::uniform_int_distribution<uint64_t>{}(random);
-    }()};
+    static std::atomic<uint64_t> counter{initial_salt()};
     return counter.fetch_add(1, std::memory_order_relaxed);
   }
 
+ public:
+  /*
+   * Starting salt for this addon. `std::random_device` can throw (libstdc++ does
+   * without a usable /dev/urandom, e.g. in some sandboxes), which must not stop
+   * the addon from loading, so fall back to `fallback_salt()`.
+   */
+  static uint64_t initial_salt() noexcept {
+    try {
+      std::random_device random;
+      return std::uniform_int_distribution<uint64_t>{}(random);
+    } catch (...) {
+      return fallback_salt();
+    }
+  }
+
+  /*
+   * Mixes values that differ between addons and between runs: the address of a
+   * static object of this addon (each addon has its own; ASLR varies it per
+   * run) and a high-resolution clock.
+   */
+  static uint64_t fallback_salt() noexcept {
+    uint64_t x = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(type_id<type_registry>()));
+    x ^=
+        static_cast<uint64_t>(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    // splitmix64 finalizer, so nearby inputs give unrelated salts.
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+  }
+
+ private:
   /*
    * Registries this module created, per environment. Every environment runs on
    * a single JS thread, so a thread-local map needs no locking.
