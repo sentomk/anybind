@@ -11,7 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,8 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 test("pre-commit checks the staged snapshot and only changed C++ lines", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "anybind hook test "));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const globalConfig = join(repo, "empty.gitconfig");
+  writeFileSync(globalConfig, "");
   function git(...args) {
     const result = spawnSync("git", args, {
       cwd: repo,
@@ -28,7 +30,7 @@ test("pre-commit checks the staged snapshot and only changed C++ lines", (t) => 
       env: {
         ...process.env,
         GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_GLOBAL: globalConfig,
       },
     });
     if (result.error) throw result.error;
