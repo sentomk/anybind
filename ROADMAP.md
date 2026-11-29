@@ -99,7 +99,7 @@ with this?_ It ships only once every release criterion below is met.
    - [x] Constructor overloads with `init<Args...>{}`, named parameters and defaults.
          Constructors use the same argument conversion and overload selection as free functions.
    - [x] Matching build-time and runtime `.d.ts` class declarations with constructor overloads.
-   - [ ] Instance methods, including `const` methods and overloads, with TypeScript declarations.
+   - [x] Instance methods, including `const` methods and overloads, with TypeScript declarations.
    - [ ] Instance properties and static members, with TypeScript declarations.
    - [ ] Enums and inheritance. Enums are declared as a constant object plus a union of
          its values (`export declare const Color: { readonly Red: 0; ... }` and

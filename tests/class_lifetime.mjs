@@ -10,7 +10,7 @@ const classes = createRequire(import.meta.url)(
 if (isMainThread) {
   // This process starts with fresh counters and GC enabled.
   const kept = new classes.Counter();
-  new classes.Counter();
+  const id = new classes.Counter().id;
   for (let i = 0; i < 20 && classes.destroyed() === 0; ++i) {
     globalThis.gc();
     await setImmediate();
@@ -27,7 +27,7 @@ if (isMainThread) {
   });
   assert.equal(classes.created(), 4);
   assert.equal(classes.destroyed(), 3);
-  assert.equal(classes.counterId(kept), 1);
+  assert.equal(id.call(kept), 1);
 } else {
   // Keep both wrappers reachable until the worker environment is destroyed.
   globalThis.counters = [new classes.Counter(), new classes.Counter()];

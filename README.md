@@ -56,16 +56,35 @@ instead, run `npx anybind-stubgen build/example.node example.d.ts`.
 Export a default-constructible C++ class with `class_<T>`:
 
 ```cpp
-struct Counter { int count = 0; };
+struct Counter {
+  void add(int delta) { count += delta; }
+  int value() const { return count; }
+
+ private:
+  int count = 0;
+};
 
 ANYBIND_MODULE(example, m) {
-  anybind::class_<Counter>(m, "Counter");
+  using namespace anybind::literals;
+  anybind::class_<Counter>(m, "Counter")
+      .def("add", &Counter::add, "delta"_a = 1)
+      .def("value", &Counter::value);
 }
 ```
 
 Each `new Counter()` creates a separate native instance. The JavaScript wrapper owns
 that instance and destroys it when collected or when its environment shuts down.
-The generated declaration is `export class Counter { constructor(); }`.
+Methods live on the prototype and use the native instance supplied as `this`.
+Register multiple methods under the same JavaScript name to expose overloads.
+For an overloaded C++ member, use `static_cast` to select each member pointer.
+
+```ts
+export class Counter {
+  constructor();
+  add(delta?: number): void;
+  value(): number;
+}
+```
 
 To bind a constructor with parameters, give its C++ argument types with
 `init<Args...>{}`. Append overloads with `.def()`:

@@ -10,8 +10,26 @@ namespace {
 std::atomic<int> constructed{0};
 std::atomic<int> destroyed{0};
 
+/* Registered after bindings that use it in their signatures. */
+struct Later {
+  Later() = default;
+  Later(const Later&) = default;
+};
+
 struct Counter {
   int id = ++constructed;
+  int count = 0;
+
+  int get_id() const { return id; }
+  void add(int delta) { count += delta; }
+  int value() const noexcept { return count; }
+  std::string pick(int value) const {
+    if (value < 0) throw anybind::type_error("negative counter argument");
+    return "int";
+  }
+  std::string pick(double) const { return "double"; }
+  std::string pick(const Later&) const { return "Later"; }
+  Later echo(const Later& later) const { return later; }
 
   Counter() = default;
   Counter(const Counter&) = delete;
@@ -33,17 +51,14 @@ struct Sample {
   Sample(std::string_view name, int size)
       : selected(std::string(name) + "/" + std::to_string(size)) {}
   Sample(int, int) : selected("pair") {}
+
+  const std::string& value() const { return selected; }
 };
 
 struct Wide {
   int ninth;
   Wide(int, int, int, int, int, int, int, int, int n) : ninth(n) {}
-};
-
-/* Registered after functions and constructors that use it in their signatures. */
-struct Later {
-  Later() = default;
-  Later(const Later&) = default;
+  int value() const { return ninth; }
 };
 
 }  // namespace
@@ -67,24 +82,14 @@ struct type_caster<Later> {
 
 }  // namespace anybind::detail
 
-namespace {
-
-template <typename T>
-T& unwrap_instance(anybind::object object) {
-  napi_env env = object.env();
-  const auto* info = anybind::detail::type_registry::get(env).find<T>();
-  bool matches = false;
-  anybind::detail::check(env, napi_check_object_type_tag(env, object.raw(), &info->tag, &matches));
-  if (!matches) throw anybind::type_error("invalid test class instance");
-  void* raw = nullptr;
-  anybind::detail::check(env, napi_unwrap(env, object.raw(), &raw));
-  return *static_cast<T*>(raw);
-}
-
-}  // namespace
-
 ANYBIND_MODULE(test_classes, m) {
-  anybind::class_<Counter>(m, "Counter");
+  using namespace anybind::literals;
+  anybind::class_<Counter> counter(m, "Counter");
+  counter.def("id", &Counter::get_id)
+      .def("add", &Counter::add, "delta"_a = 1)
+      .def("value", &Counter::value)
+      .def("pick", static_cast<std::string (Counter::*)(int) const>(&Counter::pick), "value"_a)
+      .def("echo-later", &Counter::echo, "later"_a);
   // A rejected binding must leave both the exports and the declarations usable.
   try {
     anybind::class_<Counter>(m, "broken-class");
@@ -98,27 +103,33 @@ ANYBIND_MODULE(test_classes, m) {
   } catch (const std::runtime_error& e) {
     if (std::string_view(e.what()).find("is a class") == std::string_view::npos) throw;
   }
+  try {
+    counter.def("constructor", &Counter::value);
+    throw std::logic_error("method replaced the class constructor");
+  } catch (const std::invalid_argument&) {
+  }
   anybind::class_<Broken>(m, "broken-class");
 
   m.def("created", [] { return constructed.load(); });
   m.def("destroyed", [] { return destroyed.load(); });
-  m.def("counterId", [](anybind::object object) { return unwrap_instance<Counter>(object).id; });
 
-  using namespace anybind::literals;
   anybind::class_<Sample> sample(m, "Sample", anybind::init<int>{}, "value"_a);
   sample.def(anybind::init<double>{}, "value"_a)
-      .def(anybind::init<std::string_view, int>{}, "name"_a, "size"_a = 8);
-  m.def("selected",
-        [](anybind::object object) { return unwrap_instance<Sample>(object).selected; });
+      .def(anybind::init<std::string_view, int>{}, "name"_a, "size"_a = 8)
+      .def("value", &Sample::value);
+  anybind::class_<Wide>(m, "Wide", anybind::init<int, int, int, int, int, int, int, int, int>{})
+      .def("value", &Wide::value);
   // The builder can add a signature after subsequent module registrations.
   sample.def(anybind::init<int, int>{}, "first"_a, "second"_a);
 
-  anybind::class_<Wide>(m, "Wide", anybind::init<int, int, int, int, int, int, int, int, int>{});
-
   // Signatures that use a class before it is registered still get its name.
   m.def("useLater", [](const Later& later) { return later; }, "later"_a);
+  counter
+      .def("pick", static_cast<std::string (Counter::*)(double) const>(&Counter::pick), "value"_a)
+      .def("pick", static_cast<std::string (Counter::*)(const Later&) const>(&Counter::pick),
+           "later"_a);
   m.def("pick", [](const Later&) { return 1; }, "later"_a);
   m.def("pick", [](const std::string&) { return 2; }, "text"_a);
-  anybind::class_<Later>(m, "Later").def(anybind::init<const Later&>{}, "other"_a);
-  m.def("ninth", [](anybind::object object) { return unwrap_instance<Wide>(object).ninth; });
+  // The last registration must resolve both earlier signatures and its own constructor.
+  anybind::class_<Later>(m, "Later", anybind::init<const Later&>{}, "other"_a = Later{});
 }

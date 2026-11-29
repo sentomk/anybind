@@ -1122,16 +1122,24 @@ export function registerTests(test) {
     const second = new c.Counter();
     assert.ok(first instanceof c.Counter);
     assert.equal(first.constructor, c.Counter);
-    assert.equal(c.counterId(first), before + 1);
-    assert.equal(c.counterId(second), before + 2);
-    assert.throws(
-      () => c.counterId(Object.create(c.Counter.prototype)),
-      TypeError,
-    );
+    assert.equal(first.id(), before + 1);
+    assert.equal(second.id(), before + 2);
+    assert.throws(() => Object.create(c.Counter.prototype).id(), TypeError);
     assert.throws(() => new c["broken-class"](), /Counter construction failed/);
     assert.ok(
       c.__anybind_dts__.includes(
-        "export class Counter {\n  constructor();\n}\n",
+        [
+          "export class Counter {",
+          "  constructor();",
+          "  id(): number;",
+          "  add(delta?: number): void;",
+          "  value(): number;",
+          "  pick(value: number): string;",
+          "  pick(later: Later): string;",
+          '  "echo-later"(later: Later): Later;',
+          "}",
+          "",
+        ].join("\n"),
       ),
     );
     assert.ok(
@@ -1141,13 +1149,67 @@ export function registerTests(test) {
     );
   });
 
+  test("invokes prototype methods on the native instance supplied as this", () => {
+    const { Counter, Sample, Later } = require(
+      fileURLToPath(
+        new URL("../build/tests/test_classes.node", import.meta.url),
+      ),
+    );
+    const first = new Counter();
+    const second = new Counter();
+    const { add, pick } = first;
+    assert.deepEqual(
+      Object.getOwnPropertyDescriptor(Counter.prototype, "add"),
+      {
+        value: add,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      },
+    );
+    assert.ok(!Object.hasOwn(first, "add"));
+    assert.equal(first.add(), undefined);
+    first.add(undefined);
+    add.call(second, 7);
+    assert.equal(first.value(), 2);
+    assert.equal(second.value(), 7);
+    assert.equal(first.pick(1), "int");
+    assert.equal(first.pick(1.5), "double");
+    assert.equal(first.pick(new Later()), "Later");
+    assert.equal(typeof first["echo-later"](new Later()), "object");
+    assert.throws(() => first.pick(-1), {
+      name: "TypeError",
+      message: "negative counter argument",
+    });
+    assert.throws(
+      () => first.pick("bad"),
+      /Counter\.pick\(later: Later\): string/,
+    );
+    for (const receiver of [
+      undefined,
+      null,
+      1,
+      {},
+      Counter.prototype,
+      Object.create(first),
+      new Proxy(first, {}),
+      Object.create(Counter.prototype),
+      new Sample(1),
+    ]) {
+      assert.throws(() => pick.call(receiver, "bad"), {
+        name: "TypeError",
+        message: /instance of Counter as this/,
+      });
+    }
+  });
+
   test("dispatches constructor overloads and emits their TypeScript signatures", () => {
     const c = require(
       fileURLToPath(
         new URL("../build/tests/test_classes.node", import.meta.url),
       ),
     );
-    const selected = (...args) => c.selected(new c.Sample(...args));
+    const selected = (...args) => new c.Sample(...args).value();
     assert.equal(selected(1), "int");
     assert.equal(selected(1.5), "double");
     assert.equal(selected("abc"), "abc/8");
@@ -1161,7 +1223,7 @@ export function registerTests(test) {
       message: "negative sample",
     });
     assert.throws(() => c.Sample(1), TypeError);
-    assert.equal(c.ninth(new c.Wide(1, 2, 3, 4, 5, 6, 7, 8, 9)), 9);
+    assert.equal(new c.Wide(1, 2, 3, 4, 5, 6, 7, 8, 9).value(), 9);
     assert.throws(() => new c.Wide(1, 2), /expected at least 9 argument/);
     assert.ok(
       c.__anybind_dts__.includes(
@@ -1170,6 +1232,7 @@ export function registerTests(test) {
           "  constructor(value: number);",
           "  constructor(name: string, size?: number);",
           "  constructor(first: number, second: number);",
+          "  value(): string;",
           "}",
           "",
         ].join("\n"),
@@ -1186,9 +1249,7 @@ export function registerTests(test) {
     const dts = c.__anybind_dts__;
     assert.ok(dts.includes("export function useLater(later: Later): Later;\n"));
     assert.ok(
-      dts.includes(
-        "export class Later {\n  constructor();\n  constructor(other: Later);\n}\n",
-      ),
+      dts.includes("export class Later {\n  constructor(other?: Later);\n}\n"),
     );
     assert.doesNotMatch(dts, /class not registered/);
     // No unresolved class placeholder (U+0001) is left in the declarations.
