@@ -214,4 +214,6 @@ jobs:
           python-version: "3.13"
       - run: npm run setup:dev
       - run: npx biome ci .
+      - name: Check C/C++ formatting with the pinned clang-format
+        run: npm run check:format
       - run: node --test tests/dev-hooks.test.mjs

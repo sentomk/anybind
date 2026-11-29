@@ -1,0 +1,5 @@
+# Formatting-only commits, skipped by `git blame` (GitHub reads this file;
+# locally: git config blame.ignoreRevsFile .git-blame-ignore-revs).
+
+# style: format all C/C++ sources with the pinned clang-format 22.1.8
+dd82986bfb737b79aab348444b797decb5ea13ac

@@ -44,6 +44,8 @@
     "build:test": "cmake -S . -B build -DANYBIND_BUILD_TESTS=ON && cmake --build build",
     "test": "npm run build:test && node --test tests/basic.test.mjs tests/compile_fail.test.mjs",
     "lint": "biome check .",
+    "check:format": "node scripts/check-format.mjs",
+    "format:cpp": "node scripts/check-format.mjs --fix",
     "format": "biome check --write .",
     "check:dts": "tsc -p tests/tsconfig.dts.json"
   },

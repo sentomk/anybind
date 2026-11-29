@@ -82,11 +82,16 @@ function checkStaged() {
         : "bin/clang-format",
     );
     for (const { path, ranges } of cppFiles) {
-      execFileSync(
-        clang,
-        ["--dry-run", "--Werror", ...ranges, `./${path}`],
-        options,
-      );
+      try {
+        execFileSync(
+          clang,
+          ["--dry-run", "--Werror", ...ranges, `./${path}`],
+          options,
+        );
+      } catch (error) {
+        error.message += `\nanybind: ${path} is not formatted. Run npm run format:cpp, then stage the result.`;
+        throw error;
+      }
     }
   } finally {
     rmSync(snapshot, { recursive: true, force: true });

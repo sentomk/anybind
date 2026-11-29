@@ -126,6 +126,8 @@ For Visual Studio 2026 with CMake 3.31, use a Developer PowerShell and set
 npm test            # builds the test addons and runs the suite
 npm run check:dts   # type-checks the build-time declarations
 npm run lint        # checks formatting and lint rules with Biome
+npm run check:format  # checks C/C++ formatting with the pinned clang-format
+npm run format:cpp    # formats the C/C++ sources with it
 ```
 
 Setup enables the repository's pre-commit hook for this clone. If a custom
@@ -136,7 +138,10 @@ The hook uses the tools installed by setup, including when committing from an
 IDE. Rerun setup if you move Node.js. If you move the checkout, recreate its
 virtual environment at the new path.
 
-Use `clang-format -i path/to/file.cpp` for C++ sources. The CI declaration job
+Format C++ sources with `npm run format:cpp`, which uses the pinned clang-format;
+an editor's own clang-format may produce different output. CI checks every C/C++
+file with the pinned version. To keep `git blame` past formatting-only commits, run
+`git config blame.ignoreRevsFile .git-blame-ignore-revs`. The CI declaration job
 builds and tests with the contributor toolchain. The platform matrix also tests
 the CMake and C++ compilers supplied by the runners.
 
