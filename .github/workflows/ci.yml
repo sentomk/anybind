@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - run: npm ci
       - run: cmake -S . -B build -DANYBIND_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - run: npm ci
       - run: cmake -S . -B build -DANYBIND_BUILD_TESTS=ON -DCMAKE_CXX_STANDARD=20
         env:
@@ -76,7 +76,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - run: npm ci
       - run: >-
           cmake -S . -B build -DANYBIND_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - uses: oven-sh/setup-bun@v2
       - uses: denoland/setup-deno@v2
         with:
@@ -128,20 +128,28 @@ jobs:
         if: runner.os != 'Linux'
         run: npx electron tests/electron-main.cjs
 
-  # The build-time declarations must be valid TypeScript, on the newest
-  # compiler and on 5.6, the oldest one that accepts string export names.
+  # Exercise the contributor toolchain end to end and check its declarations
+  # with both the project compiler and the oldest supported TypeScript line.
   dts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install contributor tools
+        run: |
+          python -m pip install --only-binary=:all: -r requirements-dev.txt
+          cmake --version
+          clang-format --version
       - run: npm ci
-      - run: npm run build:test
+      - run: npm test
       - run: npm run check:dts
       - name: Type-check with TypeScript 5.6
-        run: npx -y -p typescript@5.6 tsc -p tests/tsconfig.dts.json
+        run: npx -y -p typescript@5.6.3 tsc -p tests/tsconfig.dts.json
 
   # The md4c example: fetches md4c, builds it in Release (which also generates
   # its declarations at build time), runs the demo and type-checks them.
@@ -155,7 +163,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - run: npm ci
       - run: cmake -S examples/md4c -B examples/md4c/build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build examples/md4c/build --config Release
@@ -177,7 +185,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - run: npm pack --pack-destination "$RUNNER_TEMP"
       - name: Build the README example from the installed package
         run: |
@@ -198,6 +206,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - run: npm ci
       - run: npx biome ci .

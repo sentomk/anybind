@@ -13,4 +13,5 @@
 
 ## Verification
 
+- Use the contributor toolchain in the README's Development section for local checks. The exact native tool versions are in `requirements-dev.txt`.
 - Before committing changes, verify that `npm test` and `npx biome ci .` pass.

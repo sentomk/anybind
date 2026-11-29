@@ -35,6 +35,7 @@
     "bin/",
     "CMakeLists.txt"
   ],
+  "packageManager": "npm@10.9.9",
   "engines": {
     "node": ">=18"
   },
@@ -51,7 +52,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
-    "typescript": "^7.0.2"
+    "typescript": "7.0.2"
   },
   "dependencies": {
     "node-api-headers": "^1.9.0"

@@ -108,15 +108,36 @@ release criteria.
 
 ## Development
 
+Use the Node.js version in `.nvmrc` and its bundled npm. With nvm, run
+`nvm install` followed by `nvm use`. Install the pinned CMake and clang-format
+binaries in a virtual environment.
+
 ```sh
-npm ci
-npm test            # configures CMake, builds the test addons, runs node --test
-npm run check:dts   # type-checks the build-time .d.ts files with tsc (after npm test)
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install --only-binary=:all: -r requirements-dev.txt
 ```
 
-Requires CMake ≥ 3.21, a C++17 compiler (MSVC or clang-cl on Windows), and Node.js ≥ 18.
-Node-API headers come from the [`node-api-headers`](https://github.com/nodejs/node-api-headers)
-package, so no Node.js source headers need to be installed.
+On Windows, create the environment with `py -m venv .venv`, then activate it
+with `.venv\Scripts\Activate.ps1` in PowerShell before running the pip command.
+For Visual Studio 2026 with CMake 3.31, use a Developer PowerShell and set
+`$env:CMAKE_GENERATOR = 'NMake Makefiles'` before configuring a fresh build.
+
+```sh
+npm ci              # installs the pinned Biome and TypeScript versions
+npm test            # builds the test addons and runs the suite
+npm run check:dts   # type-checks the build-time declarations
+npm run lint        # checks formatting and lint rules with Biome
+```
+
+Use `clang-format -i path/to/file.cpp` for C++ sources. The CI declaration job
+builds and tests with the contributor toolchain. The platform matrix also tests
+the CMake and C++ compilers supplied by the runners.
+
+Addon consumers require CMake ≥ 3.21, a C++17 compiler (MSVC or clang-cl on
+Windows), and Node.js ≥ 18. Node-API headers come from the
+[`node-api-headers`](https://github.com/nodejs/node-api-headers) package, so no
+Node.js source headers need to be installed.
 
 ## License
 
