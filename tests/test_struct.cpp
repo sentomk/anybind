@@ -128,29 +128,20 @@ ANYBIND_MODULE(test_struct, m) {
   m.def(
       "translate", [](Point p, double dx, double dy) { return Point{p.x + dx, p.y + dy}; }, "p"_a,
       "dx"_a = 0.0, "dy"_a = 0.0);
-  m.def(
-      "echoUser", [](const User& u) { return u; }, "user"_a);
+  m.def("echoUser", [](const User& u) { return u; }, "user"_a);
   m.def(
       "resolveOptions", [](const RenderOptions& opts) { return opts; },
       "options"_a = RenderOptions{});
-  m.def(
-      "echoPolygon", [](const Polygon& poly) { return poly; }, "poly"_a);
-  m.def(
-      "pointOrLabel", [](const std::variant<Point, std::string>& v) { return v; }, "v"_a);
-  m.def(
-      "flipLocal", [](LocalFlag f) { return LocalFlag{!f.enabled}; }, "flag"_a);
-  m.def(
-      "echoCustom", [](const CustomKeys& c) { return c; }, "c"_a);
+  m.def("echoPolygon", [](const Polygon& poly) { return poly; }, "poly"_a);
+  m.def("pointOrLabel", [](const std::variant<Point, std::string>& v) { return v; }, "v"_a);
+  m.def("flipLocal", [](LocalFlag f) { return LocalFlag{!f.enabled}; }, "flag"_a);
+  m.def("echoCustom", [](const CustomKeys& c) { return c; }, "c"_a);
 
-  m.def(
-      "echoProtoRequired", [](const ProtoRequired& v) { return v; }, "v"_a);
-  m.def(
-      "echoProtoOptional", [](const ProtoOptional& v) { return v; }, "v"_a);
-  m.def(
-      "echoProtoDefaults", [](const ProtoDefaults& v) { return v; }, "v"_a);
+  m.def("echoProtoRequired", [](const ProtoRequired& v) { return v; }, "v"_a);
+  m.def("echoProtoOptional", [](const ProtoOptional& v) { return v; }, "v"_a);
+  m.def("echoProtoDefaults", [](const ProtoDefaults& v) { return v; }, "v"_a);
 
-  m.def(
-      "echoProtoKey", [](const ProtoKey& v) { return v; }, "v"_a);
+  m.def("echoProtoKey", [](const ProtoKey& v) { return v; }, "v"_a);
 
   // Every way of receiving an argument must avoid copying the converted value.
   m.def("trackedCopies", [] { return g_tracked_copies; });

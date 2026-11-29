@@ -33,8 +33,7 @@ ANYBIND_MODULE(test_stl, m) {
 
   // `std::string_view` parameter, default value and return (including empty view).
   m.def(
-      "svLen", [](std::string_view s) { return static_cast<uint32_t>(s.size()); },
-      "s"_a = "world");
+      "svLen", [](std::string_view s) { return static_cast<uint32_t>(s.size()); }, "s"_a = "world");
   m.def(
       "svTrimPrefix",
       [](std::string_view s, std::string_view prefix) -> std::string_view {
@@ -81,13 +80,11 @@ ANYBIND_MODULE(test_stl, m) {
       },
       "name"_a = std::nullopt, "repeat"_a);
   // Trailing `std::optional` parameters may be omitted even without a default.
-  m.def(
-      "optTail", [](int a, std::optional<int> b) { return a + b.value_or(100); }, "a"_a, "b"_a);
+  m.def("optTail", [](int a, std::optional<int> b) { return a + b.value_or(100); }, "a"_a, "b"_a);
   m.def("optBoth", [](std::optional<int> a, std::optional<int> b) {
     return a.value_or(1) * 10 + b.value_or(2);
   });
-  m.def(
-      "optLead", [](std::optional<int> a, int b) { return a.value_or(0) + b; }, "a"_a, "b"_a);
+  m.def("optLead", [](std::optional<int> a, int b) { return a.value_or(0) + b; }, "a"_a, "b"_a);
 
   // `std::vector<T>`: primitives, `vector<bool>`, nested vectors, vector of optionals.
   m.def(
@@ -163,8 +160,7 @@ ANYBIND_MODULE(test_stl, m) {
         return "str:" + std::get<std::string>(v);
       },
       "v"_a);
-  m.def(
-      "echoSql", [](const SqlVal& v) { return v; }, "v"_a);
+  m.def("echoSql", [](const SqlVal& v) { return v; }, "v"_a);
   m.def(
       "intOrDouble",
       [](const std::variant<int, double>& v) -> std::string {

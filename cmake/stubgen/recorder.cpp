@@ -107,8 +107,8 @@ napi_status fail(napi_env env, napi_status status, std::string message) {
   return status;
 }
 
-#define ANYBIND_STUBGEN_CHECK_ARG(env, arg) \
-  do {                                      \
+#define ANYBIND_STUBGEN_CHECK_ARG(env, arg)                                         \
+  do {                                                                              \
     if ((arg) == nullptr) return fail((env), napi_invalid_arg, "Invalid argument"); \
   } while (false)
 
@@ -306,9 +306,9 @@ napi_status NAPI_CDECL napi_create_error(napi_env env, napi_value code, napi_val
   ANYBIND_STUBGEN_CHECK_ARG(env, msg);
   ANYBIND_STUBGEN_CHECK_ARG(env, result);
   if (msg->type != napi_string) return fail(env, napi_string_expected, "A string was expected");
-  *result = make_error(env, "Error", code && code->type == napi_string ? code->string.c_str()
-                                                                       : nullptr,
-                       msg->string.c_str());
+  *result =
+      make_error(env, "Error", code && code->type == napi_string ? code->string.c_str() : nullptr,
+                 msg->string.c_str());
   return ok(env);
 }
 
@@ -325,12 +325,13 @@ napi_status NAPI_CDECL napi_create_type_error(napi_env env, napi_value code, nap
 
 void NAPI_CDECL napi_fatal_error(const char* location, size_t location_len, const char* message,
                                  size_t message_len) {
-  const std::string where = location == nullptr ? "" : location_len == NAPI_AUTO_LENGTH
-                                                           ? std::string(location)
-                                                           : std::string(location, location_len);
-  const std::string what = message == nullptr ? "" : message_len == NAPI_AUTO_LENGTH
-                                                         ? std::string(message)
-                                                         : std::string(message, message_len);
+  const std::string where = location == nullptr ? ""
+                            : location_len == NAPI_AUTO_LENGTH
+                                ? std::string(location)
+                                : std::string(location, location_len);
+  const std::string what = message == nullptr                ? ""
+                           : message_len == NAPI_AUTO_LENGTH ? std::string(message)
+                                                             : std::string(message, message_len);
   fprintf(stderr, "anybind-stubgen: fatal error: %s %s\n", where.c_str(), what.c_str());
   abort();
 }
@@ -645,9 +646,9 @@ napi_status NAPI_CDECL napi_create_function(napi_env env, const char*, size_t, n
 }
 
 napi_status NAPI_CDECL napi_define_class(napi_env env, const char* name, size_t length,
-                                        napi_callback constructor, void* data, size_t count,
-                                        const napi_property_descriptor* properties,
-                                        napi_value* result) {
+                                         napi_callback constructor, void* data, size_t count,
+                                         const napi_property_descriptor* properties,
+                                         napi_value* result) {
   ANYBIND_STUBGEN_CHECK_ARG(env, name);
   ANYBIND_STUBGEN_CHECK_ARG(env, result);
   if (count > 0) ANYBIND_STUBGEN_CHECK_ARG(env, properties);

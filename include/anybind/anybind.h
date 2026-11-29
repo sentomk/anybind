@@ -361,8 +361,8 @@ T int64_from_js(napi_env env, napi_value value) {
  * precision; `anybind::bigint<T>` returns a JS bigint instead.
  */
 template <typename T>
-struct type_caster<T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool> &&
-                                       sizeof(T) == 8>> {
+struct type_caster<
+    T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool> && sizeof(T) == 8>> {
   using ts = anybind::ts::number;
   // The .d.ts says `number`, but a bigint argument is accepted too.
   static constexpr uint32_t js_kinds = js_kind::number | js_kind::bigint;
@@ -492,7 +492,7 @@ template <typename T>
 inline constexpr bool contains_view_v = contains_view<intrinsic_t<T>>::value;
 
 #define ANYBIND_DETAIL_NO_NESTED_VIEW(Elem)                                                 \
-  static_assert(!::anybind::detail::contains_view_v<Elem>,                                 \
+  static_assert(!::anybind::detail::contains_view_v<Elem>,                                  \
                 "anybind: cannot convert a JS value into a std::string_view nested inside " \
                 "a container, variant, or struct field; the view would dangle. Use "        \
                 "std::string instead.")
@@ -725,11 +725,10 @@ ANYBIND_DETAIL_TS_KINDS(never, 0u);
 
 template <auto V>
 struct ts_kinds<anybind::ts::literal<V>>
-    : std::integral_constant<uint32_t, std::is_same_v<std::decay_t<decltype(V)>, bool>
-                                           ? js_kind::boolean
-                                       : std::is_integral_v<std::decay_t<decltype(V)>>
-                                           ? js_kind::number
-                                           : js_kind::string> {};
+    : std::integral_constant<uint32_t,
+                             std::is_same_v<std::decay_t<decltype(V)>, bool> ? js_kind::boolean
+                             : std::is_integral_v<std::decay_t<decltype(V)>> ? js_kind::number
+                                                                             : js_kind::string> {};
 
 template <typename T>
 struct ts_kinds<anybind::ts::array<T>> : std::integral_constant<uint32_t, js_kind::array> {};
@@ -1326,8 +1325,7 @@ class type_registry {
       if (key == id) return *static_cast<T*>(ptr.get());
     }
     user_data_.reserve(user_data_.size() + 1);
-    std::unique_ptr<void, void (*)(void*)> ptr(new T(),
-                                               [](void* p) { delete static_cast<T*>(p); });
+    std::unique_ptr<void, void (*)(void*)> ptr(new T(), [](void* p) { delete static_cast<T*>(p); });
     T& data = *static_cast<T*>(ptr.get());
     user_data_.emplace_back(id, std::move(ptr));
     return data;
@@ -1607,8 +1605,9 @@ arg_slot<storage_t<A>> make_arg_slot(arg_v<V>&& a) {
                 "anybind::arg: default value is not convertible to the parameter type");
   check_default_value<T>(a.name, a.value);
   // Explicit: arithmetic narrowing was range-checked above.
-  return arg_slot<S>{a.name ? a.name : "",
-                     std::optional<S>(caster_storage<T>::store(static_cast<T>(std::move(a.value))))};
+  return arg_slot<S>{
+      a.name ? a.name : "",
+      std::optional<S>(caster_storage<T>::store(static_cast<T>(std::move(a.value))))};
 }
 
 template <typename A, typename V>
@@ -1761,7 +1760,8 @@ inline uint32_t js_kind_of(napi_env env, napi_value value) {
 
 /* Converts the JS arguments into owned storage. Braced initialization keeps it left to right. */
 template <typename... A, typename SlotsTuple, size_t... I>
-std::tuple<storage_t<A>...> load_args([[maybe_unused]] napi_env env, [[maybe_unused]] napi_value* argv,
+std::tuple<storage_t<A>...> load_args([[maybe_unused]] napi_env env,
+                                      [[maybe_unused]] napi_value* argv,
                                       [[maybe_unused]] size_t argc,
                                       [[maybe_unused]] const SlotsTuple& slots, type_list<A...>,
                                       std::index_sequence<I...>) {
@@ -2009,8 +2009,9 @@ struct overload_set {
     for (size_t i = 0; i < overloads.size(); ++i) {
       if (argc > overloads[i]->arity) order.push_back(i);
     }
-    std::stable_sort(order.begin() + static_cast<ptrdiff_t>(taking_all), order.end(),
-                     [this](size_t a, size_t b) { return overloads[a]->arity > overloads[b]->arity; });
+    std::stable_sort(
+        order.begin() + static_cast<ptrdiff_t>(taking_all), order.end(),
+        [this](size_t a, size_t b) { return overloads[a]->arity > overloads[b]->arity; });
 
     // Overloads whose parameter kinds fit the arguments go first. Checking kinds
     // runs no user code, so a later argument of the wrong kind no longer makes an
@@ -2612,12 +2613,11 @@ struct struct_ts;
 
 template <typename... Fields, bool HasDefaults>
 struct struct_ts<std::tuple<Fields...>, HasDefaults> {
-  using in_obj = anybind::ts::object<
-      anybind::ts::field<Fields::name, ts_of<typename Fields::value_type>,
-                         Fields::is_optional || HasDefaults>...>;
+  using in_obj =
+      anybind::ts::object<anybind::ts::field<Fields::name, ts_of<typename Fields::value_type>,
+                                             Fields::is_optional || HasDefaults>...>;
   using out_obj = anybind::ts::object<
-      anybind::ts::field<Fields::name, ts_of<typename Fields::value_type>,
-                         Fields::is_optional>...>;
+      anybind::ts::field<Fields::name, ts_of<typename Fields::value_type>, Fields::is_optional>...>;
   using type = std::conditional_t<HasDefaults, anybind::ts::io<in_obj, out_obj>, out_obj>;
 };
 
@@ -2750,7 +2750,6 @@ struct type_caster<anybind::function> {
   }
 };
 
-
 /*
  * `std::function<R(Args...)>` <-> JS function.
  *
@@ -2775,8 +2774,7 @@ struct type_caster<std::function<R(Args...)>> {
 
   static fn_t from_js(napi_env env, napi_value value) {
     expect_type(env, value, napi_function, "function");
-    auto target =
-        std::make_shared<anybind::ref<anybind::function>>(anybind::function(env, value));
+    auto target = std::make_shared<anybind::ref<anybind::function>>(anybind::function(env, value));
     return [env, target](Args... args) -> R {
       return call_js(env, *target, std::forward<Args>(args)...);
     };
@@ -2787,8 +2785,8 @@ struct type_caster<std::function<R(Args...)>> {
     using record_t = overload_record<function_call<fn_t>>;
     typename record_t::slots_t slots{};
     const size_t min_args = compute_min_args(slots, std::index_sequence_for<Args...>{});
-    return create_js_function(env, "",
-                              std::unique_ptr<record_t>(new record_t(f, std::move(slots), min_args)));
+    return create_js_function(
+        env, "", std::unique_ptr<record_t>(new record_t(f, std::move(slots), min_args)));
   }
 
  private:
@@ -3111,103 +3109,169 @@ inline napi_value init_module(napi_env env, napi_value exports, void (*init)(mod
 #define ANYBIND_PP_CAT_IMPL(a, b) a##b
 #define ANYBIND_PP_CAT(a, b) ANYBIND_PP_CAT_IMPL(a, b)
 
-#define ANYBIND_PP_NARGS_IMPL(                                                                    \
-    p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, p16, p17, p18, p19, p20,    \
-    p21, p22, p23, p24, p25, p26, p27, p28, p29, p30, p31, p32, n, ...)                           \
+#define ANYBIND_PP_NARGS_IMPL(p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, \
+                              p16, p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28,  \
+                              p29, p30, p31, p32, n, ...)                                       \
   n
-#define ANYBIND_PP_NARGS(...)                                                                     \
-  ANYBIND_PP_EXPAND(ANYBIND_PP_NARGS_IMPL(                                                        \
-      __VA_ARGS__, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14,    \
-      13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0))
+#define ANYBIND_PP_NARGS(...)                                                                      \
+  ANYBIND_PP_EXPAND(ANYBIND_PP_NARGS_IMPL(__VA_ARGS__, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, \
+                                          21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, \
+                                          6, 5, 4, 3, 2, 1, 0))
 
 #define ANYBIND_PP_MAP_1(fn, c, x) fn(c, x)
-#define ANYBIND_PP_MAP_2(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_1(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_3(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_2(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_4(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_3(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_5(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_4(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_6(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_5(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_7(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_6(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_8(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_7(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_9(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_8(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_10(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_9(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_11(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_10(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_12(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_11(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_13(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_12(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_14(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_13(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_15(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_14(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_16(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_15(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_17(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_16(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_18(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_17(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_19(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_18(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_20(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_19(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_21(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_20(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_22(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_21(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_23(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_22(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_24(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_23(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_25(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_24(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_26(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_25(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_27(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_26(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_28(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_27(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_29(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_28(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_30(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_29(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_31(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_30(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_32(fn, c, x, ...) fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_31(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_2(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_1(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_3(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_2(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_4(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_3(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_5(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_4(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_6(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_5(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_7(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_6(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_8(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_7(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_9(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_8(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_10(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_9(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_11(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_10(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_12(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_11(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_13(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_12(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_14(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_13(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_15(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_14(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_16(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_15(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_17(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_16(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_18(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_17(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_19(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_18(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_20(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_19(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_21(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_20(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_22(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_21(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_23(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_22(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_24(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_23(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_25(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_24(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_26(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_25(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_27(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_26(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_28(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_27(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_29(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_28(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_30(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_29(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_31(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_30(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_32(fn, c, x, ...) \
+  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_31(fn, c, __VA_ARGS__))
 
 #define ANYBIND_PP_MAP_COMMA_1(fn, c, x) fn(c, x)
-#define ANYBIND_PP_MAP_COMMA_2(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_1(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_3(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_2(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_4(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_3(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_5(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_4(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_6(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_5(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_7(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_6(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_8(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_7(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_9(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_8(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_10(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_9(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_11(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_10(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_12(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_11(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_13(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_12(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_14(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_13(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_15(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_14(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_16(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_15(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_17(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_16(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_18(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_17(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_19(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_18(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_20(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_19(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_21(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_20(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_22(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_21(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_23(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_22(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_24(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_23(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_25(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_24(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_26(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_25(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_27(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_26(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_28(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_27(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_29(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_28(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_30(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_29(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_31(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_30(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_32(fn, c, x, ...) fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_31(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_2(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_1(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_3(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_2(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_4(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_3(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_5(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_4(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_6(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_5(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_7(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_6(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_8(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_7(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_9(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_8(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_10(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_9(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_11(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_10(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_12(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_11(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_13(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_12(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_14(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_13(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_15(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_14(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_16(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_15(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_17(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_16(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_18(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_17(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_19(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_18(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_20(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_19(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_21(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_20(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_22(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_21(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_23(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_22(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_24(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_23(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_25(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_24(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_26(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_25(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_27(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_26(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_28(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_27(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_29(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_28(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_30(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_29(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_31(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_30(fn, c, __VA_ARGS__))
+#define ANYBIND_PP_MAP_COMMA_32(fn, c, x, ...) \
+  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_31(fn, c, __VA_ARGS__))
 
 #define ANYBIND_PP_MAP(fn, c, ...) \
-  ANYBIND_PP_EXPAND(ANYBIND_PP_CAT(ANYBIND_PP_MAP_, ANYBIND_PP_NARGS(__VA_ARGS__))(fn, c, __VA_ARGS__))
+  ANYBIND_PP_EXPAND(               \
+      ANYBIND_PP_CAT(ANYBIND_PP_MAP_, ANYBIND_PP_NARGS(__VA_ARGS__))(fn, c, __VA_ARGS__))
 
 #define ANYBIND_PP_MAP_COMMA(fn, c, ...) \
   ANYBIND_PP_EXPAND(                     \
       ANYBIND_PP_CAT(ANYBIND_PP_MAP_COMMA_, ANYBIND_PP_NARGS(__VA_ARGS__))(fn, c, __VA_ARGS__))
 
-#define ANYBIND_DETAIL_STRUCT_NAME(Type, field) static constexpr char anybind_name_##field[] = #field;
-#define ANYBIND_DETAIL_STRUCT_ENTRY(Type, field) ::anybind::make_field<anybind_name_##field>(&Type::field)
+#define ANYBIND_DETAIL_STRUCT_NAME(Type, field) \
+  static constexpr char anybind_name_##field[] = #field;
+#define ANYBIND_DETAIL_STRUCT_ENTRY(Type, field) \
+  ::anybind::make_field<anybind_name_##field>(&Type::field)
 
-#define ANYBIND_DETAIL_DEFINE_STRUCT(Type, HasDefaults, ...)                                      \
-  namespace anybind {                                                                             \
-  template <>                                                                                     \
-  struct struct_traits<Type> {                                                                    \
-    static constexpr bool is_specialized = true;                                                  \
-    static constexpr bool has_defaults = (HasDefaults);                                           \
-    ANYBIND_PP_MAP(ANYBIND_DETAIL_STRUCT_NAME, Type, __VA_ARGS__)                                 \
-    static constexpr auto fields() noexcept {                                                     \
-      return std::make_tuple(ANYBIND_PP_MAP_COMMA(ANYBIND_DETAIL_STRUCT_ENTRY, Type, __VA_ARGS__)); \
-    }                                                                                             \
-  };                                                                                              \
-  } /* namespace anybind */                                                                       \
+#define ANYBIND_DETAIL_DEFINE_STRUCT(Type, HasDefaults, ...)                     \
+  namespace anybind {                                                            \
+  template <>                                                                    \
+  struct struct_traits<Type> {                                                   \
+    static constexpr bool is_specialized = true;                                 \
+    static constexpr bool has_defaults = (HasDefaults);                          \
+    ANYBIND_PP_MAP(ANYBIND_DETAIL_STRUCT_NAME, Type, __VA_ARGS__)                \
+    static constexpr auto fields() noexcept {                                    \
+      return std::make_tuple(                                                    \
+          ANYBIND_PP_MAP_COMMA(ANYBIND_DETAIL_STRUCT_ENTRY, Type, __VA_ARGS__)); \
+    }                                                                            \
+  };                                                                             \
+  } /* namespace anybind */                                                      \
   static_assert(true, "")
 
 /**

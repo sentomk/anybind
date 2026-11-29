@@ -16,15 +16,11 @@ ANYBIND_MODULE(test_bigint, m) {
   using anybind::bigint;
 
   // Plain 64-bit integers: `number` in the `.d.ts`, bigint also accepted as input.
-  m.def(
-      "echoI64", [](int64_t v) { return v; }, "v"_a = int64_t{-1});
-  m.def(
-      "echoU64", [](uint64_t v) { return v; }, "v"_a);
-  m.def(
-      "echoSize", [](size_t v) { return v; }, "v"_a);
+  m.def("echoI64", [](int64_t v) { return v; }, "v"_a = int64_t{-1});
+  m.def("echoU64", [](uint64_t v) { return v; }, "v"_a);
+  m.def("echoSize", [](size_t v) { return v; }, "v"_a);
   m.def("count", [] { return std::vector<int>{1, 2, 3}.size(); });
-  m.def(
-      "addI64", [](int64_t a, int64_t b) { return a + b; }, "a"_a, "b"_a);
+  m.def("addI64", [](int64_t a, int64_t b) { return a + b; }, "a"_a, "b"_a);
   m.def(
       "incAllI64",
       [](const std::vector<int64_t>& nums) {
@@ -34,12 +30,10 @@ ANYBIND_MODULE(test_bigint, m) {
         return out;
       },
       "nums"_a);
-  m.def(
-      "optU64", [](std::optional<uint64_t> v) { return v; }, "v"_a = std::nullopt);
+  m.def("optU64", [](std::optional<uint64_t> v) { return v; }, "v"_a = std::nullopt);
 
   // `anybind::bigint<T>`: `number | bigint` in, `bigint` out.
-  m.def(
-      "bigI64", [](bigint<int64_t> v) { return v; }, "v"_a = bigint<int64_t>(-1));
+  m.def("bigI64", [](bigint<int64_t> v) { return v; }, "v"_a = bigint<int64_t>(-1));
   m.def(
       "bigU64", [](bigint<uint64_t> v) { return v; },
       "v"_a = bigint<uint64_t>(std::numeric_limits<uint64_t>::max()));
@@ -55,6 +49,5 @@ ANYBIND_MODULE(test_bigint, m) {
         return out;
       },
       "nums"_a);
-  m.def(
-      "bigOptU64", [](std::optional<bigint<uint64_t>> v) { return v; }, "v"_a);
+  m.def("bigOptU64", [](std::optional<bigint<uint64_t>> v) { return v; }, "v"_a);
 }

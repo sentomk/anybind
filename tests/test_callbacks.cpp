@@ -33,8 +33,7 @@ ANYBIND_MODULE(test_callbacks, m) {
   napi_env env = m.env();
 
   // JS -> C++: calling a JS callback with converted arguments and result.
-  m.def(
-      "apply", [](const std::function<int(int)>& f, int x) { return f(x); }, "f"_a, "x"_a);
+  m.def("apply", [](const std::function<int(int)>& f, int x) { return f(x); }, "f"_a, "x"_a);
   m.def(
       "forEachIndexed",
       [](const std::vector<std::string>& items,
@@ -81,7 +80,9 @@ ANYBIND_MODULE(test_callbacks, m) {
   // Callbacks stored across calls (per environment).
   m.def(
       "storeCallback",
-      [env](std::function<int(int)> f) { anybind::env_data<StoredCallback>(env).fn = std::move(f); },
+      [env](std::function<int(int)> f) {
+        anybind::env_data<StoredCallback>(env).fn = std::move(f);
+      },
       "f"_a);
   m.def(
       "callStored",
@@ -95,8 +96,8 @@ ANYBIND_MODULE(test_callbacks, m) {
 
   // C++ -> JS: returning C++ callables.
   m.def(
-      "makeAdder",
-      [](int n) { return std::function<int(int)>([n](int x) { return x + n; }); }, "n"_a);
+      "makeAdder", [](int n) { return std::function<int(int)>([n](int x) { return x + n; }); },
+      "n"_a);
   m.def(
       "makeGreeter",
       [](std::string greeting) {
@@ -106,9 +107,8 @@ ANYBIND_MODULE(test_callbacks, m) {
             });
       },
       "greeting"_a);
-  m.def(
-      "makeThrower",
-      [] { return std::function<void()>([] { throw std::runtime_error("from C++"); }); });
+  m.def("makeThrower",
+        [] { return std::function<void()>([] { throw std::runtime_error("from C++"); }); });
   m.def("makeEmpty", [] { return std::function<void()>{}; });
   m.def(
       "compose",

@@ -13,10 +13,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
-
 #include <delayimp.h>
 #include <string.h>
+#include <windows.h>
 
 static FARPROC WINAPI anybind_delay_load_hook(unsigned int event, DelayLoadInfo* info) {
   if (event != dliNotePreLoadLibrary) return nullptr;
