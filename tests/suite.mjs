@@ -557,6 +557,32 @@ export function registerTests(test) {
     handles.clearObject();
   });
 
+  if (isNode) {
+    test("aborts when a ref is destroyed off its JS thread", (t) => {
+      const handlesPath = fileURLToPath(
+        new URL("../build/tests/test_handles.node", import.meta.url),
+      );
+      if (!require(handlesPath).threadChecksEnabled()) {
+        t.skip("ANYBIND_CHECK_THREADS is off (NDEBUG build)");
+        return;
+      }
+      // Runs in a child process, since the check ends the process.
+      const r = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `require(${JSON.stringify(handlesPath)}).destroyRefOnOtherThread({})`,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.notEqual(r.status, 0);
+      assert.match(
+        r.stderr,
+        /a ref was created, moved or destroyed outside the JS thread of its environment/,
+      );
+    });
+  }
+
   test("converts std::string_view, std::optional, std::vector, and std::array", () => {
     const stl = require(
       fileURLToPath(new URL("../build/tests/test_stl.node", import.meta.url)),

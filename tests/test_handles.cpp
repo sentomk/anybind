@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -137,6 +138,16 @@ ANYBIND_MODULE(test_handles, m) {
     worker_refs.clear();
     return true;
   });
+
+  // Thread checks: destroying a ref on another thread must abort with a clear message.
+  m.def("threadChecksEnabled", [] { return ANYBIND_CHECK_THREADS != 0; });
+  m.def(
+      "destroyRefOnOtherThread",
+      [](anybind::object obj) {
+        auto held = anybind::ref<anybind::object>::strong(obj);
+        std::thread([r = std::move(held)]() mutable { r.reset(); }).join();
+      },
+      "obj"_a);
 
   // Direct `ref<T>` lifecycle checks (move, clone, refcount, weak, error paths).
   m.def(

@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -36,6 +37,19 @@
 #define ANYBIND_VERSION_MAJOR 0
 #define ANYBIND_VERSION_MINOR 0
 #define ANYBIND_VERSION_PATCH 1
+
+/*
+ * ANYBIND_CHECK_THREADS: abort with a clear message when a `ref<T>` is created,
+ * moved or destroyed on a thread other than its environment's JS thread.
+ * On by default in builds without NDEBUG; define it to 0 or 1 to override.
+ */
+#ifndef ANYBIND_CHECK_THREADS
+#ifdef NDEBUG
+#define ANYBIND_CHECK_THREADS 0
+#else
+#define ANYBIND_CHECK_THREADS 1
+#endif
+#endif
 
 namespace anybind {
 
@@ -2399,6 +2413,22 @@ class persistent_reference {
   struct pool {
     napi_env env = nullptr;
     std::vector<persistent_reference*> live;
+#if ANYBIND_CHECK_THREADS
+    // The environment's JS thread: pools are created there, by the first ref.
+    std::thread::id owner = std::this_thread::get_id();
+#endif
+
+    /* `live` is unsynchronized, and Node-API calls need the JS thread. */
+    void check_thread() const noexcept {
+#if ANYBIND_CHECK_THREADS
+      if (std::this_thread::get_id() != owner) {
+        napi_fatal_error("anybind::ref", NAPI_AUTO_LENGTH,
+                         "a ref was created, moved or destroyed outside the JS thread of its "
+                         "environment",
+                         NAPI_AUTO_LENGTH);
+      }
+#endif
+    }
 
     static void cleanup(void* data) noexcept {
       auto& refs = *static_cast<pool*>(data);
@@ -2419,6 +2449,7 @@ class persistent_reference {
 
   void create(napi_env env, napi_value value, uint32_t count) {
     auto& refs = env_data<pool>(env);
+    refs.check_thread();
     if (refs.env == nullptr) {
       check(env, napi_add_env_cleanup_hook(env, pool::cleanup, &refs));
       refs.env = env;
@@ -2443,7 +2474,10 @@ class persistent_reference {
       pool_ = std::exchange(other.pool_, nullptr);
       raw_ = std::exchange(other.raw_, nullptr);
       index_ = other.index_;
-      if (pool_) pool_->live[index_] = this;
+      if (pool_) {
+        pool_->check_thread();
+        pool_->live[index_] = this;
+      }
     }
     return *this;
   }
@@ -2455,6 +2489,7 @@ class persistent_reference {
 
   void reset() noexcept {
     if (!pool_) return;
+    pool_->check_thread();
     auto& live = pool_->live;
     // Fill the vacated slot with the last owner so removal stays constant-time.
     live[index_] = live.back();
@@ -2481,6 +2516,11 @@ class persistent_reference {
  * `clone()` to create an independent reference. Under Node-API 8, persistent
  * references support objects and functions (or a `value` holding one).
  * When the owning environment shuts down, surviving refs become empty.
+ *
+ * Create, move and destroy a ref only on the JS thread of its environment, as
+ * with any Node-API handle. This includes `std::function` callbacks converted
+ * from JS, which hold a ref: do not copy them to or destroy them on another
+ * thread. Builds without NDEBUG check this (see ANYBIND_CHECK_THREADS).
  */
 template <typename T = value>
 class ref {
