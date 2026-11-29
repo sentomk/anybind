@@ -142,10 +142,8 @@ jobs:
           python-version: "3.13"
       - name: Install contributor tools
         run: |
-          python -m pip install --only-binary=:all: -r requirements-dev.txt
-          cmake --version
-          clang-format --version
-      - run: npm ci
+          npm run setup:dev
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - run: npm test
       - run: npm run check:dts
       - name: Type-check with TypeScript 5.6

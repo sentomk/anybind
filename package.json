@@ -40,6 +40,7 @@
     "node": ">=18"
   },
   "scripts": {
+    "setup:dev": "node scripts/setup-dev.mjs",
     "build:test": "cmake -S . -B build -DANYBIND_BUILD_TESTS=ON && cmake --build build",
     "test": "npm run build:test && node --test tests/basic.test.mjs tests/compile_fail.test.mjs",
     "lint": "biome check .",

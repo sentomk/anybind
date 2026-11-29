@@ -108,23 +108,21 @@ release criteria.
 
 ## Development
 
-Use the Node.js version in `.nvmrc` and its bundled npm. With nvm, run
-`nvm install` followed by `nvm use`. Install the pinned CMake and clang-format
-binaries in a virtual environment.
+From a fresh checkout, use the Node.js version in `.nvmrc` and its bundled npm
+(with nvm, run `nvm install` and `nvm use`). With Python 3 available, run:
 
 ```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install --only-binary=:all: -r requirements-dev.txt
+npm run setup:dev
 ```
 
-On Windows, create the environment with `py -m venv .venv`, then activate it
-with `.venv\Scripts\Activate.ps1` in PowerShell before running the pip command.
+Setup checks Node.js and npm, installs the pinned native tools in `.venv`, and
+runs `npm ci`. Run it again after a tool version or dependency changes.
+Activate `.venv` in your development shell with `. .venv/bin/activate` on
+POSIX or `.venv\Scripts\Activate.ps1` in Windows PowerShell.
 For Visual Studio 2026 with CMake 3.31, use a Developer PowerShell and set
 `$env:CMAKE_GENERATOR = 'NMake Makefiles'` before configuring a fresh build.
 
 ```sh
-npm ci              # installs the pinned Biome and TypeScript versions
 npm test            # builds the test addons and runs the suite
 npm run check:dts   # type-checks the build-time declarations
 npm run lint        # checks formatting and lint rules with Biome
