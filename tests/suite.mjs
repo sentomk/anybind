@@ -1144,6 +1144,7 @@ export function registerTests(test) {
           "  readonly later: Later;",
           "  static pick(value?: number): number;",
           "  static pick(text: string): string;",
+          "  static pick(fn: () => void): void;",
           "}",
           "",
         ].join("\n"),
@@ -1230,6 +1231,14 @@ export function registerTests(test) {
     assert.equal(pick.call(null, "ok"), "ok");
     assert.equal(new Counter().pick(7), "int");
     assert.throws(() => pick({}), /no overload of Counter\.pick/);
+    assert.throws(() => new Counter.pick(7), TypeError);
+
+    let calls = 0;
+    const visit = () => ++calls;
+    assert.throws(() => Reflect.construct(pick, [visit], Counter), TypeError);
+    assert.equal(calls, 0);
+    pick(visit);
+    assert.equal(calls, 1);
   });
 
   test("reads and writes native state through prototype accessors", () => {

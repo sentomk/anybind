@@ -2038,14 +2038,17 @@ struct overload_set {
     return guard(env, [&] { return invoke_overloads(env, info); });
   }
 
+  static napi_value invoke_static(napi_env env, napi_callback_info info) {
+    return guard(env, [&] {
+      if (called_with_new(env, info))
+        throw type_error("anybind: static method is not a constructor");
+      return invoke_overloads(env, info);
+    });
+  }
+
   static napi_value construct(napi_env env, napi_callback_info info) {
     return guard(env, [&] {
-      napi_value target = nullptr;
-      check(env, napi_get_new_target(env, info, &target));
-      // Some runtimes return a handle to JS undefined for an ordinary call.
-      napi_valuetype target_type = napi_undefined;
-      if (target) check(env, napi_typeof(env, target, &target_type));
-      if (target_type == napi_undefined) {
+      if (!called_with_new(env, info)) {
         throw type_error("anybind: class constructor must be called with new");
       }
       return invoke_overloads(env, info);
@@ -2055,6 +2058,15 @@ struct overload_set {
   static void finalize(napi_env, void* data, void*) { delete static_cast<overload_set*>(data); }
 
  private:
+  static bool called_with_new(napi_env env, napi_callback_info info) {
+    napi_value target = nullptr;
+    check(env, napi_get_new_target(env, info, &target));
+    // Some runtimes return a handle to JS undefined for an ordinary call.
+    napi_valuetype type = napi_undefined;
+    if (target) check(env, napi_typeof(env, target, &type));
+    return type != napi_undefined;
+  }
+
   static napi_value invoke_overloads(napi_env env, napi_callback_info info) {
     constexpr size_t inline_capacity = 8;
     napi_value inline_argv[inline_capacity];
@@ -2128,10 +2140,10 @@ struct overload_set {
  * record from then on; if creation fails, the record is freed here.
  */
 template <typename Record>
-napi_value create_js_function(napi_env env, const char* name, std::unique_ptr<Record> record) {
+napi_value create_js_function(napi_env env, const char* name, std::unique_ptr<Record> record,
+                              napi_callback invoke = &Record::invoke) {
   napi_value fn = nullptr;
-  napi_status status =
-      napi_create_function(env, name, NAPI_AUTO_LENGTH, &Record::invoke, record.get(), &fn);
+  napi_status status = napi_create_function(env, name, NAPI_AUTO_LENGTH, invoke, record.get(), &fn);
   if (status == napi_ok) {
     status = napi_add_finalizer(env, fn, record.get(), &Record::finalize, nullptr, nullptr);
   }
@@ -3155,9 +3167,6 @@ class module_ {
     if (member.target == member_target::prototype)
       detail::check(env_, napi_get_named_property(env_, ctor, "prototype", &target));
 
-    napi_value proto = nullptr;
-    detail::check(env_, napi_get_reference_value(env_, entry.type->ctor_ref, &ctor));
-    detail::check(env_, napi_get_named_property(env_, ctor, "prototype", &proto));
     entry.members.push_back(std::move(member));
     try {
       auto declarations = render_dts();
@@ -3188,7 +3197,9 @@ class module_ {
     if (target == member_target::prototype) set->receiver_type = entry.type->id;
     overload_binding binding{{record->signature}, set.get()};
     set->add(std::move(record));
-    napi_value fn = detail::create_js_function(env_, name, std::move(set));
+    auto invoke = target == member_target::constructor ? detail::overload_set::invoke_static
+                                                       : detail::overload_set::invoke;
+    napi_value fn = detail::create_js_function(env_, name, std::move(set), invoke);
     method_binding method{std::move(binding), std::make_shared<ref<function>>(function(env_, fn))};
     napi_property_descriptor desc{
         name, nullptr, nullptr, nullptr, nullptr, fn, napi_default_method, nullptr};
@@ -3331,7 +3342,7 @@ class class_ {
 
   /** Binds a callable on the class constructor. Repeated names add overloads. */
   template <typename Func, typename... Extra>
-  class_ def_static(const char* name, Func&& f, Extra&&... extra) {
+  class_& def_static(const char* name, Func&& f, Extra&&... extra) {
     using F = std::remove_reference_t<Func>;
     static_assert(!std::is_member_pointer_v<F>,
                   "anybind::class_::def_static expects a callable without an instance");

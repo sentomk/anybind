@@ -57,6 +57,7 @@ Export a default-constructible C++ class with `class_<T>`:
 
 ```cpp
 struct Counter {
+  static int default_step() { return 1; }
   void add(int delta) { count += delta; }
   int value() const { return count; }
   void set_value(int next) { count = next; }
@@ -69,7 +70,8 @@ struct Counter {
 ANYBIND_MODULE(example, m) {
   using namespace anybind::literals;
   anybind::class_<Counter>(m, "Counter")
-      .def("add", &Counter::add, "delta"_a = 1)
+      .def_static("defaultStep", &Counter::default_step)
+      .def("add", &Counter::add, "delta"_a = Counter::default_step())
       .def_property("value", &Counter::value, &Counter::set_value)
       .def_property_readonly("empty", &Counter::empty);
 }
@@ -77,13 +79,16 @@ ANYBIND_MODULE(example, m) {
 
 Each `new Counter()` creates a separate native instance. The JavaScript wrapper owns
 that instance and destroys it when collected or when its environment shuts down.
-Methods live on the prototype and use the native instance supplied as `this`.
+Instance methods live on the prototype and use the native instance supplied as `this`.
+Call the static method as `Counter.defaultStep()`. Static methods can share a name
+with instance methods and have their own overloads.
 Register multiple methods under the same JavaScript name to expose overloads.
 For an overloaded C++ member, use `static_cast` to select each member pointer.
 
 ```ts
 export class Counter {
   constructor();
+  static defaultStep(): number;
   add(delta?: number): void;
   value: number;
   readonly empty: boolean;

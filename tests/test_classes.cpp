@@ -1,6 +1,7 @@
 #include <anybind/anybind.h>
 
 #include <atomic>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -101,9 +102,24 @@ ANYBIND_MODULE(test_classes, m) {
       .def_property("count", &Counter::value, &Counter::set_count)
       .def_property("count-text", &Counter::value, &Counter::set_text)
       .def_property_readonly("later", &Counter::get_later);
-  counter.def_static("pick", &Counter::identity, "value"_a = 0)
-      .def_static("pick", [](std::string text) { return text; }, "text"_a);
+  auto& builder = counter.def_static("pick", &Counter::identity, "value"_a = 0)
+                      .def_static("pick", [](std::string text) { return text; }, "text"_a);
+  if (&builder != &counter) throw std::logic_error("def_static returned another builder");
+  builder.def_static("pick", [](const std::function<void()>& fn) { fn(); }, "fn"_a);
   // A rejected binding must leave both the exports and the declarations usable.
+  for (const char* name : {"constructor", "prototype", "caller", "arguments"}) {
+    try {
+      counter.def_static(name, &Counter::identity);
+      throw std::logic_error("reserved static method name accepted");
+    } catch (const std::invalid_argument&) {
+    }
+  }
+  try {
+    decltype(&Counter::identity) missing = nullptr;
+    counter.def_static("missing", missing);
+    throw std::logic_error("null static method pointer accepted");
+  } catch (const std::invalid_argument&) {
+  }
   try {
     anybind::class_<Counter>(m, "broken-class");
     throw std::logic_error("duplicate C++ type accepted");
