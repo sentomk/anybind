@@ -77,7 +77,7 @@ with this?_ It ships only once every release criterion below is met.
        `.d.ts` as part of the build. When cross-compiling, it runs through
        `CMAKE_CROSSCOMPILING_EMULATOR` if set; otherwise the `.d.ts` comes from a host
        build of the same project.
-     - Class names need no compile-time mechanism: `class_<T>("Foo")` runs during
+     - Class names need no compile-time mechanism: `class_<T>(m, "Foo")` runs during
        initialization like any other registration.
      - Limits: the binding code must compile for the host, and initialization code that
        calls unsupported Node-API functions fails stub generation with a clear error.
@@ -94,17 +94,22 @@ with this?_ It ships only once every release criterion below is met.
          declaration order, then those that would ignore extra arguments, fewest ignored
          first.
 3. **Classes**
-   - [ ] `class_<T>`: constructors, methods, properties, static members
+   - [x] `class_<T>` with a zero-argument constructor. Each JS instance owns one native
+         object and releases it when collected or when its environment shuts down.
+   - [x] Constructor overloads with `init<Args...>{}`, named parameters and defaults.
+         Constructors use the same argument conversion and overload selection as free functions.
+   - [x] Matching build-time and runtime `.d.ts` class declarations with constructor overloads.
+   - [ ] Instance methods, including `const` methods and overloads, with TypeScript declarations.
+   - [ ] Instance properties and static members, with TypeScript declarations.
    - [ ] Enums and inheritance. Enums are declared as a constant object plus a union of
          its values (`export declare const Color: { readonly Red: 0; ... }` and
          `export type Color = 0 | 1 | ...`), not as a TS `enum`, which breaks under
-         `isolatedModules` and `--erasableSyntaxOnly`. Single inheritance only.
+         `isolatedModules` and `--erasableSyntaxOnly`. Single inheritance with TypeScript `extends`.
    - [ ] Ownership policies (take ownership, reference, reference-internal,
          `std::shared_ptr`). The default follows pybind11/nanobind's "automatic": a
          returned raw pointer is owned by JS, an lvalue reference is copied, an rvalue
          is moved.
    - [ ] Object identity: the same C++ object always maps to the same JS object
-   - [ ] Class declarations in the generated `.d.ts`
    - [ ] Doc strings in the generated `.d.ts` as JSDoc: `anybind::doc("...")` on `def` and
          `class_`, `"x"_a.doc("...")` for parameters. C++ comments cannot be carried over
          by the library itself: the preprocessor strips them before anybind's code sees
