@@ -1281,7 +1281,7 @@ struct type_info {
   std::string name;
   napi_type_tag tag{0, 0};
   napi_ref ctor_ref = nullptr;
-  // JS can retain an accessor function after its prototype property is deleted.
+  // JS can retain an accessor function after its property is deleted.
   std::vector<std::shared_ptr<void>> accessors;
 };
 
@@ -1831,6 +1831,15 @@ napi_value invoke_to_js(napi_env env, F& fn, A&&... args) {
   }
 }
 
+inline bool called_with_new(napi_env env, napi_callback_info info) {
+  napi_value target = nullptr;
+  check(env, napi_get_new_target(env, info, &target));
+  // Some runtimes return a handle to JS undefined for an ordinary call.
+  napi_valuetype type = napi_undefined;
+  if (target) check(env, napi_typeof(env, target, &type));
+  return type != napi_undefined;
+}
+
 /* Node-API passes the same callback data to both halves of an accessor. */
 template <typename Owner, typename Getter, typename Setter>
 struct property_accessors {
@@ -1845,20 +1854,32 @@ struct property_accessors {
       size_t argc = Write ? 1 : 0;
       void* data = nullptr;
       check(env, napi_get_cb_info(env, info, &argc, &value, &self, &data));
-      auto& instance = *static_cast<Owner*>(unwrap_instance(env, self, type_id<Owner>()));
       auto& property = *static_cast<property_accessors*>(data);
-      if constexpr (Write) {
-        if (!argc) throw type_error("anybind: property setter requires a value");
-        using A = typename function_traits<Setter>::template arg_type<0>;
-        storage_t<A> stored = type_caster<intrinsic_t<A>>::from_js(env, value);
-        (void)std::invoke(property.setter, instance, forward_arg<A>(stored));
-        napi_value undefined;
-        check(env, napi_get_undefined(env, &undefined));
-        return undefined;
+      if constexpr (std::is_void_v<Owner>) {
+        if (called_with_new(env, info))
+          throw type_error("anybind: static accessor is not a constructor");
+        return property.template call<Write>(env, argc, value);
       } else {
-        return invoke_to_js(env, property.getter, instance);
+        auto& instance = *static_cast<Owner*>(unwrap_instance(env, self, type_id<Owner>()));
+        return property.template call<Write>(env, argc, value, instance);
       }
     });
+  }
+
+ private:
+  template <bool Write, typename... Receiver>
+  napi_value call(napi_env env, size_t argc, napi_value value, Receiver&... receiver) {
+    if constexpr (Write) {
+      if (!argc) throw type_error("anybind: property setter requires a value");
+      using A = typename function_traits<Setter>::template arg_type<0>;
+      storage_t<A> stored = type_caster<intrinsic_t<A>>::from_js(env, value);
+      (void)std::invoke(setter, receiver..., forward_arg<A>(stored));
+      napi_value undefined;
+      check(env, napi_get_undefined(env, &undefined));
+      return undefined;
+    } else {
+      return invoke_to_js(env, getter, receiver...);
+    }
   }
 };
 
@@ -2058,15 +2079,6 @@ struct overload_set {
   static void finalize(napi_env, void* data, void*) { delete static_cast<overload_set*>(data); }
 
  private:
-  static bool called_with_new(napi_env env, napi_callback_info info) {
-    napi_value target = nullptr;
-    check(env, napi_get_new_target(env, info, &target));
-    // Some runtimes return a handle to JS undefined for an ordinary call.
-    napi_valuetype type = napi_undefined;
-    if (target) check(env, napi_typeof(env, target, &type));
-    return type != napi_undefined;
-  }
-
   static napi_value invoke_overloads(napi_env env, napi_callback_info info) {
     constexpr size_t inline_capacity = 8;
     napi_value inline_argv[inline_capacity];
@@ -3209,34 +3221,44 @@ class module_ {
   template <typename Owner, typename Getter, typename Setter>
   void add_property(size_t index, const char* name, Getter getter, Setter setter) {
     using G = detail::function_traits<Getter>;
-    static_assert(std::is_member_function_pointer_v<Getter> && G::arity == 0 &&
-                      !std::is_void_v<typename G::return_type>,
-                  "anybind: a property getter must be a member function taking no arguments and "
-                  "returning a value");
+    constexpr bool is_static = std::is_void_v<Owner>;
+    constexpr auto target = is_static ? member_target::constructor : member_target::prototype;
+    static_assert(
+        is_static ? !std::is_member_pointer_v<Getter> : std::is_member_function_pointer_v<Getter>,
+        "anybind: only instance property getters take a member function pointer");
+    static_assert(G::arity == 0 && !std::is_void_v<typename G::return_type>,
+                  "anybind: a property getter must take no arguments and return a value");
     auto& entry = entries_[index];
-    if (find_member(entry, name))
+    if (find_member(entry, name, target))
       throw std::invalid_argument("anybind: class member '" + std::string(name) +
                                   "' is already bound");
-    if (!getter) throw std::invalid_argument("anybind: null property getter");
+    if constexpr (std::is_pointer_v<Getter> || std::is_member_pointer_v<Getter>) {
+      if (!getter) throw std::invalid_argument("anybind: null property getter");
+    }
 
     using accessors = detail::property_accessors<Owner, Getter, Setter>;
-    auto callbacks = std::make_shared<accessors>(accessors{getter, setter});
     auto ctx = ts_context();
     property_types types{
         detail::ts_format<detail::ts_of<typename G::return_type>>(detail::ts_dir::out, ctx), {}};
     napi_property_descriptor desc{
         name,    nullptr, nullptr,           accessors::template invoke<false>,
-        nullptr, nullptr, napi_configurable, callbacks.get()};
+        nullptr, nullptr, napi_configurable, nullptr};
     if constexpr (!std::is_same_v<Setter, decltype(nullptr)>) {
       using S = detail::function_traits<Setter>;
-      static_assert(std::is_member_function_pointer_v<Setter> && S::arity == 1,
-                    "anybind: a property setter must be a member function taking one argument");
-      if (!setter) throw std::invalid_argument("anybind: null property setter");
+      static_assert(
+          is_static ? !std::is_member_pointer_v<Setter> : std::is_member_function_pointer_v<Setter>,
+          "anybind: only instance property setters take a member function pointer");
+      static_assert(S::arity == 1, "anybind: a property setter must take one argument");
+      if constexpr (std::is_pointer_v<Setter> || std::is_member_pointer_v<Setter>) {
+        if (!setter) throw std::invalid_argument("anybind: null property setter");
+      }
       types.write = detail::ts_format<detail::ts_of<typename S::template arg_type<0>>>(
           detail::ts_dir::in, ctx);
       desc.setter = accessors::template invoke<true>;
     }
-    define_member(entry, {name, std::move(types)}, desc, std::move(callbacks));
+    auto callbacks = std::make_shared<accessors>(accessors{std::move(getter), std::move(setter)});
+    desc.data = callbacks.get();
+    define_member(entry, {name, std::move(types), target}, desc, std::move(callbacks));
   }
 
   static void append_signatures(std::string& out, const std::string& prefix,
@@ -3261,18 +3283,18 @@ class module_ {
             name = member.name;
           else
             detail::ts_append_quoted(name, member.name);
+          std::string prefix = member.target == member_target::constructor ? "  static " : "  ";
           if (const auto* method = std::get_if<method_binding>(&member.binding)) {
-            const char* prefix = member.target == member_target::constructor ? "  static " : "  ";
             append_signatures(out, prefix + name, method->overloads);
           } else {
             const auto& types = std::get<property_types>(member.binding);
             if (types.write.empty()) {
-              out += "  readonly " + name + ": " + types.read + ";\n";
+              out += prefix + "readonly " + name + ": " + types.read + ";\n";
             } else if (types.read == types.write) {
-              out += "  " + name + ": " + types.read + ";\n";
+              out += prefix + name + ": " + types.read + ";\n";
             } else {
-              out += "  get " + name + "(): " + types.read + ";\n";
-              out += "  set " + name + "(value: " + types.write + ");\n";
+              out += prefix + "get " + name + "(): " + types.read + ";\n";
+              out += prefix + "set " + name + "(value: " + types.write + ");\n";
             }
           }
         }
@@ -3370,6 +3392,22 @@ class class_ {
     static_assert(std::is_member_function_pointer_v<Setter>,
                   "anybind::class_::def_property: expected a setter member function");
     module_ref_.add_property<T>(index_, name, getter, setter);
+    return *this;
+  }
+
+  /** Binds a read-only property on the class constructor to a zero-argument callable. */
+  template <typename Getter>
+  class_& def_property_readonly_static(const char* name, Getter getter) {
+    module_ref_.add_property<void>(index_, name, std::move(getter), nullptr);
+    return *this;
+  }
+
+  /** Binds a property on the class constructor to a getter and a single-argument setter. */
+  template <typename Getter, typename Setter>
+  class_& def_property_static(const char* name, Getter getter, Setter setter) {
+    static_assert(!std::is_same_v<Setter, decltype(nullptr)>,
+                  "anybind::class_::def_property_static: expected a setter");
+    module_ref_.add_property<void>(index_, name, std::move(getter), std::move(setter));
     return *this;
   }
 

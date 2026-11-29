@@ -1145,6 +1145,10 @@ export function registerTests(test) {
           "  static pick(value?: number): number;",
           "  static pick(text: string): string;",
           "  static pick(fn: () => void): void;",
+          "  static readonly created: number;",
+          "  static count: number;",
+          '  static get "count-text"(): number;',
+          '  static set "count-text"(value: string);',
           "}",
           "",
         ].join("\n"),
@@ -1239,6 +1243,46 @@ export function registerTests(test) {
     assert.equal(calls, 0);
     pick(visit);
     assert.equal(calls, 1);
+  });
+
+  test("reads and writes static properties independently of the instance", () => {
+    const { Counter } = require(
+      fileURLToPath(
+        new URL("../build/tests/test_classes.node", import.meta.url),
+      ),
+    );
+    const before = Counter.created;
+    const instance = new Counter();
+    assert.equal(Counter.created, before + 1);
+    assert.equal("created" in instance, false);
+    assert.throws(() => {
+      Counter.created = 0;
+    }, TypeError);
+
+    const desc = Object.getOwnPropertyDescriptor(Counter, "count");
+    assert.equal(desc.configurable, true);
+    assert.equal(desc.enumerable, false);
+    Counter.count = 5;
+    instance.count = 9;
+    assert.equal(Counter.count, 5);
+    Counter["count-text"] = "23";
+    assert.equal(Counter.count, 23);
+    assert.equal(instance.count, 9);
+    assert.throws(() => desc.set("bad"), TypeError);
+    assert.throws(() => desc.set(), TypeError);
+    assert.throws(() => desc.set(-1), /negative static count/);
+    assert.throws(() => Reflect.construct(desc.get, []), TypeError);
+    assert.throws(() => Reflect.construct(desc.set, [21]), TypeError);
+    assert.equal(Counter.count, 23);
+
+    delete Counter.count;
+    try {
+      assert.equal(desc.set.call(null, 12), undefined);
+      assert.equal(desc.get.call({}), 12);
+      assert.equal(Counter["count-text"], 12);
+    } finally {
+      Object.defineProperty(Counter, "count", desc);
+    }
   });
 
   test("reads and writes native state through prototype accessors", () => {

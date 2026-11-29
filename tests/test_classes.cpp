@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -38,6 +39,7 @@ struct Counter {
   std::string pick(const Later&) const { return "Later"; }
   Later echo(const Later& later) const { return later; }
   static int identity(int value) { return value; }
+  static int created_count() { return constructed.load(); }
 
   Counter() = default;
   Counter(const Counter&) = delete;
@@ -106,6 +108,17 @@ ANYBIND_MODULE(test_classes, m) {
                       .def_static("pick", [](std::string text) { return text; }, "text"_a);
   if (&builder != &counter) throw std::logic_error("def_static returned another builder");
   builder.def_static("pick", [](const std::function<void()>& fn) { fn(); }, "fn"_a);
+  auto count = std::make_shared<int>(0);
+  auto get_count = [count] { return *count; };
+  auto set_count = [count](int next) {
+    if (next < 0) throw anybind::type_error("negative static count");
+    *count = next;
+  };
+  counter.def_property_readonly_static("created", &Counter::created_count)
+      .def_property_static("count", get_count, set_count)
+      .def_property_static("count-text", get_count, [set_count](std::string_view text) {
+        set_count(std::stoi(std::string(text)));
+      });
   // A rejected binding must leave both the exports and the declarations usable.
   for (const char* name : {"constructor", "prototype", "caller", "arguments"}) {
     try {
@@ -113,6 +126,30 @@ ANYBIND_MODULE(test_classes, m) {
       throw std::logic_error("reserved static method name accepted");
     } catch (const std::invalid_argument&) {
     }
+  }
+  for (const char* name : {"created", "pick", "prototype"}) {
+    try {
+      counter.def_property_readonly_static(name, get_count);
+      throw std::logic_error("static property replaced an existing class member");
+    } catch (const std::invalid_argument&) {
+    }
+  }
+  try {
+    counter.def_static("count", &Counter::identity);
+    throw std::logic_error("static method replaced a property");
+  } catch (const std::invalid_argument&) {
+  }
+  try {
+    int (*missing)() = nullptr;
+    counter.def_property_readonly_static("missingGetter", missing);
+    throw std::logic_error("null static getter accepted");
+  } catch (const std::invalid_argument&) {
+  }
+  try {
+    void (*missing)(int) = nullptr;
+    counter.def_property_static("missingSetter", get_count, missing);
+    throw std::logic_error("null static setter accepted");
+  } catch (const std::invalid_argument&) {
   }
   try {
     decltype(&Counter::identity) missing = nullptr;

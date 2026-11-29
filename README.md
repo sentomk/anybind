@@ -71,6 +71,7 @@ ANYBIND_MODULE(example, m) {
   using namespace anybind::literals;
   anybind::class_<Counter>(m, "Counter")
       .def_static("defaultStep", &Counter::default_step)
+      .def_property_readonly_static("initialValue", [] { return 0; })
       .def("add", &Counter::add, "delta"_a = Counter::default_step())
       .def_property("value", &Counter::value, &Counter::set_value)
       .def_property_readonly("empty", &Counter::empty);
@@ -89,6 +90,7 @@ For an overloaded C++ member, use `static_cast` to select each member pointer.
 export class Counter {
   constructor();
   static defaultStep(): number;
+  static readonly initialValue: number;
   add(delta?: number): void;
   value: number;
   readonly empty: boolean;
@@ -98,6 +100,11 @@ export class Counter {
 Reading `counter.value` calls the getter and assigning `counter.value = 3` calls the
 setter on that instance. A getter and setter with different JavaScript types generate
 separate TypeScript `get` and `set` declarations.
+
+Read a static property on the constructor, for example `Counter.initialValue`.
+Use `def_property_readonly_static(name, getter)` for a read-only property or
+`def_property_static(name, getter, setter)` for a writable one. The getter takes
+no arguments and the setter takes the assigned value.
 
 To bind a constructor with parameters, give its C++ argument types with
 `init<Args...>{}`. Append overloads with `.def()`:
