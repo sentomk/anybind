@@ -163,6 +163,10 @@ struct bigint {
   constexpr operator T() const noexcept { return value; }
 };
 
+/** Selects the C++ constructor taking Args... for a class binding. */
+template <typename... Args>
+struct init {};
+
 class module_;
 
 namespace detail {
@@ -1555,14 +1559,6 @@ std::tuple<arg_slot<storage_t<FirstA>>, arg_slot<storage_t<RestA>>...> make_arg_
           make_arg_slot<RestA>(std::forward<RestExtra>(rest))...};
 }
 
-template <typename List>
-struct slots_for_list;
-
-template <typename... A>
-struct slots_for_list<type_list<A...>> {
-  using type = std::tuple<arg_slot<storage_t<A>>...>;
-};
-
 /* Whether the parameter type of `Slot` (an `arg_slot<T>`) accepts `undefined`. */
 template <typename Slot>
 struct slot_accepts_undefined
@@ -1699,24 +1695,51 @@ std::tuple<storage_t<A>...> load_args([[maybe_unused]] napi_env env, [[maybe_unu
 /*
  * When the bound function always throws and is inlined (Release builds), the
  * code after the call is unreachable. MSVC reports that as C4702, which `/WX`
- * would turn into an error in user code, so it is silenced for `call` only.
+ * would turn into an error in user code, so it is silenced for the invokers below.
  */
 #if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(push)
 #pragma warning(disable : 4702)
 #endif
-template <typename R, typename F, typename Values, typename... A, size_t... I>
-napi_value call(napi_env env, F& f, [[maybe_unused]] Values& values, type_list<A...>,
-                std::index_sequence<I...>) {
-  if constexpr (std::is_void_v<R>) {
-    f(forward_arg<A>(std::get<I>(values))...);
-    napi_value undefined;
-    check(env, napi_get_undefined(env, &undefined));
-    return undefined;
-  } else {
-    return type_caster<intrinsic_t<R>>::to_js(env, f(forward_arg<A>(std::get<I>(values))...));
+template <typename F>
+struct function_call {
+  using args = typename function_traits<F>::args;
+  F fn;
+
+  template <typename... A>
+  napi_value operator()(napi_env env, napi_value, A&&... values) {
+    if constexpr (std::is_void_v<typename function_traits<F>::return_type>) {
+      fn(std::forward<A>(values)...);
+      napi_value undefined;
+      check(env, napi_get_undefined(env, &undefined));
+      return undefined;
+    } else {
+      using R = intrinsic_t<typename function_traits<F>::return_type>;
+      return type_caster<R>::to_js(env, fn(std::forward<A>(values)...));
+    }
   }
-}
+};
+
+template <typename T, typename... A>
+struct constructor_call {
+  using args = type_list<A...>;
+  static_assert(std::is_constructible_v<T, A...>,
+                "anybind::init: T must be constructible with the specified argument types");
+
+  template <typename... Values>
+  napi_value operator()(napi_env env, napi_value self, Values&&... values) const {
+    auto* registry = type_registry::try_get(env);
+    const auto* info = registry ? registry->find<T>() : nullptr;
+    if (!info) throw std::runtime_error("anybind: class is not registered in this environment");
+    auto instance = std::make_unique<T>(std::forward<Values>(values)...);
+    check(env, napi_type_tag_object(env, self, &info->tag));
+    check(env, napi_wrap(env, self, instance.get(), finalize, nullptr, nullptr));
+    instance.release();
+    return self;
+  }
+
+  static void finalize(napi_env, void* data, void*) noexcept { delete static_cast<T*>(data); }
+};
 #if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(pop)
 #endif
@@ -1750,43 +1773,43 @@ struct overload_base {
    * does not match": it is reported through `mismatch` instead of thrown.
    * Errors from the function body itself, including TypeErrors, propagate.
    */
-  virtual bool try_call(napi_env env, napi_value* argv, size_t argc, napi_value* result,
-                        std::string* mismatch) = 0;
+  virtual bool try_call(napi_env env, napi_value self, napi_value* argv, size_t argc,
+                        napi_value* result, std::string* mismatch) = 0;
 };
 
-template <typename List>
-struct values_for_list;
+template <typename Call, typename Args = typename Call::args>
+struct overload_record;
 
-template <typename... A>
-struct values_for_list<type_list<A...>> {
-  using type = std::tuple<storage_t<A>...>;
-};
+template <typename Call, typename... A>
+struct overload_record<Call, type_list<A...>> final : overload_base {
+  using slots_t = std::tuple<arg_slot<storage_t<A>>...>;
+  using values_t = std::tuple<storage_t<A>...>;
+  using indices = std::index_sequence_for<A...>;
 
-template <typename Func>
-struct function_record final : overload_base {
-  using traits = function_traits<Func>;
-  using slots_t = typename slots_for_list<typename traits::args>::type;
-  using values_t = typename values_for_list<typename traits::args>::type;
-  using indices = std::make_index_sequence<traits::arity>;
-
-  Func f;
+  Call call;
   slots_t slots;
 
-  template <typename G>
-  function_record(G&& fn, slots_t arg_slots, size_t min) : f(std::forward<G>(fn)),
-                                                            slots(std::move(arg_slots)) {
+  template <typename F>
+  overload_record(F&& fn, slots_t arg_slots, size_t min)
+      : call{std::forward<F>(fn)}, slots(std::move(arg_slots)) {
     min_args = min;
-    arity = traits::arity;
-    param_kinds = kinds_of(typename traits::args{}, indices{});
+    arity = sizeof...(A);
+    param_kinds = kinds_of(indices{});
   }
 
-  template <typename... A, size_t... I>
-  std::vector<uint32_t> kinds_of(type_list<A...>, std::index_sequence<I...>) const {
+  template <size_t... I>
+  std::vector<uint32_t> kinds_of(std::index_sequence<I...>) const {
     return {(caster_kinds<A>::value |
              (std::get<I>(slots).default_value.has_value() ? js_kind::undefined : 0u))...};
   }
 
-  bool try_call(napi_env env, napi_value* argv, size_t argc, napi_value* result,
+  template <size_t... I>
+  napi_value invoke_converted(napi_env env, napi_value self, [[maybe_unused]] values_t& values,
+                              std::index_sequence<I...>) {
+    return call(env, self, forward_arg<A>(std::get<I>(values))...);
+  }
+
+  bool try_call(napi_env env, napi_value self, napi_value* argv, size_t argc, napi_value* result,
                 std::string* mismatch) override {
     if (argc < min_args) {
       *mismatch = "expected at least " + std::to_string(min_args) + " argument(s), got " +
@@ -1799,33 +1822,33 @@ struct function_record final : overload_base {
     if (argc > arity) argc = arity;
     std::optional<values_t> values;
     try {
-      values.emplace(load_args(env, argv, argc, slots, typename traits::args{}, indices{}));
+      values.emplace(load_args(env, argv, argc, slots, type_list<A...>{}, indices{}));
     } catch (const type_error& e) {
       *mismatch = e.what();
       return false;
     }
-    *result = call<typename traits::return_type>(env, f, *values, typename traits::args{},
-                                                 indices{});
+    *result = invoke_converted(env, self, *values, indices{});
     return true;
   }
 
   /* JS entry point when this callable is the only one behind a JS function. */
   static napi_value invoke(napi_env env, napi_callback_info info) {
     return guard(env, [&]() -> napi_value {
-      constexpr size_t n = traits::arity;
+      constexpr size_t n = sizeof...(A);
       size_t argc = n;
       napi_value argv[n > 0 ? n : 1];
       void* data = nullptr;
       check(env, napi_get_cb_info(env, info, &argc, argv, nullptr, &data));
-      auto* record = static_cast<function_record*>(data);
+      auto* record = static_cast<overload_record*>(data);
       napi_value result = nullptr;
       std::string mismatch;
-      if (!record->try_call(env, argv, argc, &result, &mismatch)) throw type_error(mismatch);
+      if (!record->try_call(env, nullptr, argv, argc, &result, &mismatch))
+        throw type_error(mismatch);
       return result;
     });
   }
 
-  static void finalize(napi_env, void* data, void*) { delete static_cast<function_record*>(data); }
+  static void finalize(napi_env, void* data, void*) { delete static_cast<overload_record*>(data); }
 };
 
 /*
@@ -1848,38 +1871,55 @@ struct overload_set {
   size_t max_arity = 0;
 
   void add(std::unique_ptr<overload_base> overload) {
-    max_arity = std::max(max_arity, overload->arity);
     overloads.push_back(std::move(overload));
+    max_arity = std::max(max_arity, overloads.back()->arity);
   }
 
   static napi_value invoke(napi_env env, napi_callback_info info) {
-    return guard(env, [&]() -> napi_value {
-      constexpr size_t inline_capacity = 8;
-      napi_value inline_argv[inline_capacity];
-      size_t argc = inline_capacity;
-      void* data = nullptr;
-      check(env, napi_get_cb_info(env, info, &argc, inline_argv, nullptr, &data));
-      auto* set = static_cast<overload_set*>(data);
-      napi_value* argv = inline_argv;
-      std::vector<napi_value> heap_argv;
-      if (set->max_arity > inline_capacity) {
-        heap_argv.resize(set->max_arity);
-        size_t capacity = set->max_arity;
-        check(env, napi_get_cb_info(env, info, &capacity, heap_argv.data(), nullptr, nullptr));
-        argv = heap_argv.data();
+    return guard(env, [&] { return invoke_overloads(env, info); });
+  }
+
+  static napi_value construct(napi_env env, napi_callback_info info) {
+    return guard(env, [&] {
+      napi_value target = nullptr;
+      check(env, napi_get_new_target(env, info, &target));
+      // Some runtimes return a handle to JS undefined for an ordinary call.
+      napi_valuetype target_type = napi_undefined;
+      if (target) check(env, napi_typeof(env, target, &target_type));
+      if (target_type == napi_undefined) {
+        throw type_error("anybind: class constructor must be called with new");
       }
-      return set->dispatch(env, argv, argc);
+      return invoke_overloads(env, info);
     });
   }
 
   static void finalize(napi_env, void* data, void*) { delete static_cast<overload_set*>(data); }
 
  private:
-  napi_value dispatch(napi_env env, napi_value* argv, size_t argc) {
+  static napi_value invoke_overloads(napi_env env, napi_callback_info info) {
+    constexpr size_t inline_capacity = 8;
+    napi_value inline_argv[inline_capacity];
+    size_t argc = inline_capacity;
+    void* data = nullptr;
+    napi_value self = nullptr;
+    check(env, napi_get_cb_info(env, info, &argc, inline_argv, &self, &data));
+    auto* set = static_cast<overload_set*>(data);
+    napi_value* argv = inline_argv;
+    std::vector<napi_value> heap_argv;
+    if (set->max_arity > inline_capacity) {
+      heap_argv.resize(set->max_arity);
+      size_t capacity = set->max_arity;
+      check(env, napi_get_cb_info(env, info, &capacity, heap_argv.data(), nullptr, nullptr));
+      argv = heap_argv.data();
+    }
+    return set->dispatch(env, self, argv, argc);
+  }
+
+  napi_value dispatch(napi_env env, napi_value self, napi_value* argv, size_t argc) {
     napi_value result = nullptr;
     if (overloads.size() == 1) {
       std::string mismatch;
-      if (overloads[0]->try_call(env, argv, argc, &result, &mismatch)) return result;
+      if (overloads[0]->try_call(env, self, argv, argc, &result, &mismatch)) return result;
       throw type_error(mismatch);
     }
 
@@ -1909,7 +1949,7 @@ struct overload_set {
 
     std::vector<std::string> mismatches(overloads.size());
     for (size_t i : order) {
-      if (overloads[i]->try_call(env, argv, argc, &result, &mismatches[i])) return result;
+      if (overloads[i]->try_call(env, self, argv, argc, &result, &mismatches[i])) return result;
     }
     std::string message = "no overload of " + name + "() matches the arguments:";
     for (size_t i = 0; i < overloads.size(); ++i) {
@@ -1956,12 +1996,11 @@ inline std::string ts_param_name(std::string_view name, size_t index) {
   return out;
 }
 
-template <typename R, typename... A, typename SlotsTuple, size_t... I>
-std::string ts_signature(std::string_view head, type_list<A...>,
-                         [[maybe_unused]] const SlotsTuple& slots, [[maybe_unused]] size_t min_args,
-                         std::index_sequence<I...>, const ts_context& ctx = {}) {
-  std::string s(head);
-  s += '(';
+template <typename... A, typename SlotsTuple, size_t... I>
+std::string ts_parameters(type_list<A...>, [[maybe_unused]] const SlotsTuple& slots,
+                          [[maybe_unused]] size_t min_args, std::index_sequence<I...>,
+                          const ts_context& ctx = {}) {
+  std::string s("(");
   // TypeScript rejects duplicate parameter names, which can come from repeated
   // `arg` names or from different names that sanitize to the same identifier.
   [[maybe_unused]] std::vector<std::string> used;
@@ -1994,10 +2033,25 @@ std::string ts_signature(std::string_view head, type_list<A...>,
     }
   };
   (append_param(I, std::get<I>(slots), type_tag<A>{}), ...);
-  s += "): ";
-  ts_write_wrapped<ts_of<R>, ts_dir::out, 0>(s, ctx);
-  s += ";\n";
+  s += ')';
   return s;
+}
+
+/* Build the argument conversion and declaration from the same parameter slots. */
+template <typename Call, typename F, typename... A, typename... Extra>
+std::unique_ptr<overload_base> make_overload(type_list<A...> args, F&& fn, const ts_context& ctx,
+                                             Extra&&... extra) {
+  static_assert((is_arg<std::decay_t<Extra>>::value && ...),
+                "anybind: extra arguments must be anybind::arg");
+  static_assert(sizeof...(Extra) == 0 || sizeof...(Extra) == sizeof...(A),
+                "anybind: number of anybind::arg specs must match arity");
+  auto slots = make_arg_slots(args, std::forward<Extra>(extra)...);
+  using indices = std::index_sequence_for<A...>;
+  const size_t min = compute_min_args(slots, indices{});
+  auto signature = ts_parameters(args, slots, min, indices{}, ctx);
+  auto record = std::make_unique<overload_record<Call>>(std::forward<F>(fn), std::move(slots), min);
+  record->signature = std::move(signature);
+  return record;
 }
 
 template <typename T>
@@ -2651,7 +2705,7 @@ struct type_caster<std::function<R(Args...)>> {
 
   static napi_value to_js(napi_env env, const fn_t& f) {
     if (!f) throw std::runtime_error("anybind: cannot convert an empty std::function to JS");
-    using record_t = function_record<fn_t>;
+    using record_t = overload_record<function_call<fn_t>>;
     typename record_t::slots_t slots{};
     const size_t min_args = compute_min_args(slots, std::index_sequence_for<Args...>{});
     return create_js_function(env, "",
@@ -2705,25 +2759,13 @@ class module_ {
   template <typename Func, typename... Extra>
   module_& def(const char* name, Func&& f, Extra&&... extra) {
     using F = std::decay_t<Func>;
-    using record_t = detail::function_record<F>;
     using traits = detail::function_traits<F>;
-    using indices = std::make_index_sequence<traits::arity>;
-
-    static_assert((detail::is_arg<std::decay_t<Extra>>::value && ...),
-                  "anybind::def: extra arguments must be anybind::arg");
-    static_assert(sizeof...(Extra) == 0 || sizeof...(Extra) == traits::arity,
-                  "anybind::def: number of anybind::arg specs must match function arity");
-
-    auto slots = detail::make_arg_slots(typename traits::args{}, std::forward<Extra>(extra)...);
-    size_t min_args = detail::compute_min_args(slots, indices{});
-    detail::ts_context ts_ctx{&detail::resolve_bound_type, registry_};
-    // `(params): R;\n`, prefixed with the declaration head when the .d.ts is assembled.
-    std::string sig = detail::ts_signature<typename traits::return_type>(
-        "", typename traits::args{}, slots, min_args, indices{}, ts_ctx);
-
-    auto record = std::unique_ptr<record_t>(
-        new record_t(std::forward<Func>(f), std::move(slots), min_args));
-    record->signature = sig.substr(0, sig.size() - 2);
+    auto ctx = ts_context();
+    auto record = detail::make_overload<detail::function_call<F>>(
+        typename traits::args{}, std::forward<Func>(f), ctx, std::forward<Extra>(extra)...);
+    record->signature += ": ";
+    detail::ts_write_wrapped<detail::ts_of<typename traits::return_type>, detail::ts_dir::out, 0>(
+        record->signature, ctx);
 
     const std::string export_name = name ? name : "";
     auto it = std::find_if(entries_.begin(), entries_.end(),
@@ -2731,17 +2773,19 @@ class module_ {
     if (it == entries_.end()) {
       auto set = std::make_unique<detail::overload_set>();
       set->name = export_name;
+      auto sig = record->signature;
       set->add(std::move(record));
       detail::overload_set* raw_set = set.get();
       napi_value fn = detail::create_js_function(env_, export_name.c_str(), std::move(set));
       detail::check(env_, napi_set_named_property(env_, exports_, export_name.c_str(), fn));
-      entries_.push_back(export_entry{export_name, local_name_for(export_name), {sig}, raw_set});
+      entries_.push_back(
+          export_entry{export_name, local_name_for(export_name), {std::move(sig)}, raw_set, false});
+      dts_ = render_dts();
     } else {
-      if (!it->set) throw std::runtime_error("anybind: export '" + export_name + "' is a class");
-      it->set->add(std::move(record));
-      it->signatures.push_back(std::move(sig));
+      if (it->is_class)
+        throw std::runtime_error("anybind: export '" + export_name + "' is a class");
+      append_overload(*it, std::move(record));
     }
-    dts_ = render_dts();
     return *this;
   }
 
@@ -2755,14 +2799,28 @@ class module_ {
   template <typename T>
   friend class class_;
 
-  /* A null overload set denotes a class. */
   struct export_entry {
     std::string name;
     /* Private declaration name, or empty if `name` can be declared directly. */
     std::string local;
     std::vector<std::string> signatures;
     detail::overload_set* set;
+    bool is_class;
   };
+
+  detail::ts_context ts_context() const { return {&detail::resolve_bound_type, registry_}; }
+
+  void append_overload(export_entry& entry, std::unique_ptr<detail::overload_base> record) {
+    entry.signatures.push_back(record->signature);
+    try {
+      auto declarations = render_dts();
+      entry.set->add(std::move(record));
+      dts_.swap(declarations);
+    } catch (...) {
+      entry.signatures.pop_back();
+      throw;
+    }
+  }
 
   /*
    * A valid identifier is declared as `export function name(...)`. A reserved
@@ -2791,7 +2849,8 @@ class module_ {
     return local;
   }
 
-  void add_class(const char* name, const void* id, napi_callback construct) {
+  size_t add_class(const char* name, const void* id,
+                   std::unique_ptr<detail::overload_base> record) {
     if (!name || !*name) throw std::invalid_argument("anybind: a class needs an export name");
     if (std::string_view(name) == "__anybind_dts__" ||
         std::any_of(entries_.begin(), entries_.end(),
@@ -2810,14 +2869,23 @@ class module_ {
       if (word == name) needs_alias = true;
     }
     auto local = local_name_for(name, needs_alias);
-    entries_.push_back(export_entry{name, std::move(local), {}, nullptr});
+    auto constructors = std::make_unique<detail::overload_set>();
+    constructors->name = name;
+    auto sig = record->signature;
+    constructors->add(std::move(record));
+    entries_.push_back(
+        export_entry{name, std::move(local), {std::move(sig)}, constructors.get(), true});
     try {
       auto declarations = render_dts();
       const auto& entry = entries_.back();
       std::string type_name = entry.local.empty() ? entry.name : entry.local;
       napi_value ctor = nullptr;
-      detail::check(env_, napi_define_class(env_, name, NAPI_AUTO_LENGTH, construct, nullptr, 0,
-                                            nullptr, &ctor));
+      detail::check(env_,
+                    napi_define_class(env_, name, NAPI_AUTO_LENGTH, detail::overload_set::construct,
+                                      constructors.get(), 0, nullptr, &ctor));
+      detail::check(env_, napi_add_finalizer(env_, ctor, constructors.get(),
+                                             detail::overload_set::finalize, nullptr, nullptr));
+      constructors.release();
       napi_ref ref = nullptr;
       detail::check(env_, napi_create_reference(env_, ctor, 1, &ref));
       auto& info = registry_->register_type(env_, id, std::move(type_name), ref);
@@ -2834,14 +2902,15 @@ class module_ {
       entries_.pop_back();
       throw;
     }
+    return entries_.size() - 1;
   }
 
   std::string render_dts() const {
     std::string out;
     for (const auto& e : entries_) {
-      if (!e.set) {
+      if (e.is_class) {
         out += e.local.empty() ? "export class " + e.name : "declare class " + e.local;
-        out += " {\n  constructor();\n}\n";
+        out += " {\n";
       }
       for (size_t i = 0; i < e.signatures.size(); ++i) {
         const std::string& sig = e.signatures[i];
@@ -2851,9 +2920,15 @@ class module_ {
                       sig) != e.signatures.begin() + static_cast<ptrdiff_t>(i)) {
           continue;
         }
-        out += e.local.empty() ? "export function " + e.name : "declare function " + e.local;
+        if (e.is_class) {
+          out += "  constructor";
+        } else {
+          out += e.local.empty() ? "export function " + e.name : "declare function " + e.local;
+        }
         out += sig;
+        out += ";\n";
       }
+      if (e.is_class) out += "}\n";
       if (e.local.empty()) continue;
       out += "export { ";
       out += e.local;
@@ -2875,43 +2950,40 @@ class module_ {
   std::vector<export_entry> entries_;
 };
 
-/** Exports a class with a public zero-argument constructor. Each JS instance owns one T. */
+/** Exports a C++ class with JS-owned instances. Use this builder during module initialization. */
 template <typename T>
 class class_ {
   static_assert(std::is_class_v<T> && std::is_same_v<T, detail::intrinsic_t<T>>,
                 "anybind::class_<T>: T must be an unqualified class type");
-  static_assert(std::is_default_constructible_v<T>,
-                "anybind::class_<T>: the zero-argument constructor must be accessible");
 
  public:
-  class_(module_& m, const char* name) { m.add_class(name, detail::type_id<T>(), construct); }
+  class_(module_& m, const char* name) : class_(m, name, init<>{}) {}
 
- private:
-  static napi_value construct(napi_env env, napi_callback_info cb) noexcept {
-    return detail::guard(env, [&] {
-      napi_value target = nullptr;
-      detail::check(env, napi_get_new_target(env, cb, &target));
-      // Some runtimes return a handle to JS undefined for an ordinary call.
-      napi_valuetype target_type = napi_undefined;
-      if (target) detail::check(env, napi_typeof(env, target, &target_type));
-      if (target_type == napi_undefined) {
-        throw type_error("anybind: class constructor must be called with new");
-      }
+  /** Binds the first constructor, optionally with one arg specification per parameter. */
+  template <typename... A, typename... Extra>
+  class_(module_& m, const char* name, init<A...> signature, Extra&&... extra)
+      : module_ref_(m),
+        index_(m.add_class(name, detail::type_id<T>(),
+                           make_constructor(m, signature, std::forward<Extra>(extra)...))) {}
 
-      napi_value self = nullptr;
-      detail::check(env, napi_get_cb_info(env, cb, nullptr, nullptr, &self, nullptr));
-      auto* registry = detail::type_registry::try_get(env);
-      const auto* info = registry ? registry->find<T>() : nullptr;
-      if (!info) throw std::runtime_error("anybind: class is not registered in this environment");
-      auto instance = std::make_unique<T>();
-      detail::check(env, napi_type_tag_object(env, self, &info->tag));
-      detail::check(env, napi_wrap(env, self, instance.get(), finalize, nullptr, nullptr));
-      instance.release();
-      return self;
-    });
+  /** Adds another constructor overload in declaration order. */
+  template <typename... A, typename... Extra>
+  class_& def(init<A...> signature, Extra&&... extra) {
+    auto record = make_constructor(module_ref_, signature, std::forward<Extra>(extra)...);
+    module_ref_.append_overload(module_ref_.entries_[index_], std::move(record));
+    return *this;
   }
 
-  static void finalize(napi_env, void* data, void*) noexcept { delete static_cast<T*>(data); }
+ private:
+  template <typename... A, typename... Extra>
+  static auto make_constructor(module_& m, init<A...>, Extra&&... extra) {
+    using call = detail::constructor_call<T, A...>;
+    return detail::make_overload<call>(typename call::args{}, call{}, m.ts_context(),
+                                       std::forward<Extra>(extra)...);
+  }
+
+  module_& module_ref_;
+  size_t index_;
 };
 
 namespace detail {

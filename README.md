@@ -67,6 +67,27 @@ Each `new Counter()` creates a separate native instance. The JavaScript wrapper 
 that instance and destroys it when collected or when its environment shuts down.
 The generated declaration is `export class Counter { constructor(); }`.
 
+To bind a constructor with parameters, give its C++ argument types with
+`init<Args...>{}`. Append overloads with `.def()`:
+
+```cpp
+struct Label {
+  explicit Label(int id);
+  Label(std::string text, int width);
+};
+
+ANYBIND_MODULE(example, m) {
+  using namespace anybind::literals;
+  anybind::class_<Label>(m, "Label", anybind::init<int>{}, "id"_a)
+      .def(anybind::init<std::string, int>{}, "text"_a, "width"_a = 12);
+}
+```
+
+This accepts `new Label(7)`, `new Label("intro")`, and `new Label("intro", 24)`.
+Calls are positional. Names appear in diagnostics and in the generated declarations.
+Argument conversion, default values and overload selection follow the same rules
+as `m.def()`. To expose a zero-argument overload as well, add `.def(anybind::init<>{})`.
+
 ## Design goals
 
 - **Any runtime.** Uses only the ABI-stable Node-API C interface. No V8 internals, no
