@@ -1142,6 +1142,8 @@ export function registerTests(test) {
           '  get "count-text"(): number;',
           '  set "count-text"(value: string);',
           "  readonly later: Later;",
+          "  static pick(value?: number): number;",
+          "  static pick(text: string): string;",
           "}",
           "",
         ].join("\n"),
@@ -1206,6 +1208,28 @@ export function registerTests(test) {
         message: /instance of Counter as this/,
       });
     }
+  });
+
+  test("dispatches static overloads independently of instance methods", () => {
+    const { Counter } = require(
+      fileURLToPath(
+        new URL("../build/tests/test_classes.node", import.meta.url),
+      ),
+    );
+
+    const { pick } = Counter;
+    assert.deepEqual(Object.getOwnPropertyDescriptor(Counter, "pick"), {
+      value: pick,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+
+    assert.equal(pick(), 0);
+    assert.equal(pick(7), 7);
+    assert.equal(pick.call(null, "ok"), "ok");
+    assert.equal(new Counter().pick(7), "int");
+    assert.throws(() => pick({}), /no overload of Counter\.pick/);
   });
 
   test("reads and writes native state through prototype accessors", () => {

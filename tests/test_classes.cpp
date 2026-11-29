@@ -36,6 +36,7 @@ struct Counter {
   std::string pick(double) const { return "double"; }
   std::string pick(const Later&) const { return "Later"; }
   Later echo(const Later& later) const { return later; }
+  static int identity(int value) { return value; }
 
   Counter() = default;
   Counter(const Counter&) = delete;
@@ -100,6 +101,8 @@ ANYBIND_MODULE(test_classes, m) {
       .def_property("count", &Counter::value, &Counter::set_count)
       .def_property("count-text", &Counter::value, &Counter::set_text)
       .def_property_readonly("later", &Counter::get_later);
+  counter.def_static("pick", &Counter::identity, "value"_a = 0)
+      .def_static("pick", [](std::string text) { return text; }, "text"_a);
   // A rejected binding must leave both the exports and the declarations usable.
   try {
     anybind::class_<Counter>(m, "broken-class");

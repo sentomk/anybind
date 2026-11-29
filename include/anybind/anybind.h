@@ -3008,9 +3008,12 @@ class module_ {
     std::string write;  // Empty for a read-only property.
   };
 
+  enum class member_target { prototype, constructor };
+
   struct class_member {
     std::string name;
     std::variant<method_binding, property_types> binding;
+    member_target target = member_target::prototype;
   };
 
   struct export_entry {
@@ -3125,12 +3128,20 @@ class module_ {
     return entries_.size() - 1;
   }
 
-  static class_member* find_member(export_entry& entry, const char* name) {
+  static class_member* find_member(export_entry& entry, const char* name,
+                                   member_target target = member_target::prototype) {
     if (!name || !*name || std::string_view(name) == "constructor")
       throw std::invalid_argument(
           "anybind: a class member needs a non-empty name other than 'constructor'");
+
+    if (target == member_target::constructor) {
+      const std::string_view key(name);
+      if (key == "prototype" || key == "caller" || key == "arguments")
+        throw std::invalid_argument("anybind: reserved static member name '" + std::string(key) +
+                                    "'");
+    }
     for (auto& member : entry.members) {
-      if (member.name == name) return &member;
+      if (member.target == target && member.name == name) return &member;
     }
     return nullptr;
   }
@@ -3138,6 +3149,12 @@ class module_ {
   void define_member(export_entry& entry, class_member member, const napi_property_descriptor& desc,
                      std::shared_ptr<void> accessors = {}) {
     napi_value ctor = nullptr;
+    detail::check(env_, napi_get_reference_value(env_, entry.type->ctor_ref, &ctor));
+
+    napi_value target = ctor;
+    if (member.target == member_target::prototype)
+      detail::check(env_, napi_get_named_property(env_, ctor, "prototype", &target));
+
     napi_value proto = nullptr;
     detail::check(env_, napi_get_reference_value(env_, entry.type->ctor_ref, &ctor));
     detail::check(env_, napi_get_named_property(env_, ctor, "prototype", &proto));
@@ -3147,7 +3164,7 @@ class module_ {
       // A replacement prototype can expose the accessor functions even if its
       // defineProperty trap throws. Their callback data must survive that call.
       if (accessors) entry.type->accessors.push_back(std::move(accessors));
-      detail::check(env_, napi_define_properties(env_, proto, 1, &desc));
+      detail::check(env_, napi_define_properties(env_, target, 1, &desc));
       dts_.swap(declarations);
     } catch (...) {
       entry.members.pop_back();
@@ -3155,9 +3172,10 @@ class module_ {
     }
   }
 
-  void add_method(size_t index, const char* name, std::unique_ptr<detail::overload_base> record) {
+  void add_method(size_t index, const char* name, std::unique_ptr<detail::overload_base> record,
+                  member_target target = member_target::prototype) {
     auto& entry = entries_[index];
-    if (auto* member = find_member(entry, name)) {
+    if (auto* member = find_member(entry, name, target)) {
       if (auto* method = std::get_if<method_binding>(&member->binding)) {
         append_overload(method->overloads, std::move(record));
         return;
@@ -3167,14 +3185,14 @@ class module_ {
     }
     auto set = std::make_unique<detail::overload_set>();
     set->name = entry.name + "." + name;
-    set->receiver_type = entry.type->id;
+    if (target == member_target::prototype) set->receiver_type = entry.type->id;
     overload_binding binding{{record->signature}, set.get()};
     set->add(std::move(record));
     napi_value fn = detail::create_js_function(env_, name, std::move(set));
     method_binding method{std::move(binding), std::make_shared<ref<function>>(function(env_, fn))};
     napi_property_descriptor desc{
         name, nullptr, nullptr, nullptr, nullptr, fn, napi_default_method, nullptr};
-    define_member(entry, {name, std::move(method)}, desc);
+    define_member(entry, {name, std::move(method), target}, desc);
   }
 
   template <typename Owner, typename Getter, typename Setter>
@@ -3233,7 +3251,8 @@ class module_ {
           else
             detail::ts_append_quoted(name, member.name);
           if (const auto* method = std::get_if<method_binding>(&member.binding)) {
-            append_signatures(out, "  " + name, method->overloads);
+            const char* prefix = member.target == member_target::constructor ? "  static " : "  ";
+            append_signatures(out, prefix + name, method->overloads);
           } else {
             const auto& types = std::get<property_types>(member.binding);
             if (types.write.empty()) {
@@ -3307,6 +3326,23 @@ class class_ {
     if (!method) throw std::invalid_argument("anybind: null member function pointer");
     auto record = module_ref_.make_function<T>(method, std::forward<Extra>(extra)...);
     module_ref_.add_method(index_, name, std::move(record));
+    return *this;
+  }
+
+  /** Binds a callable on the class constructor. Repeated names add overloads. */
+  template <typename Func, typename... Extra>
+  class_ def_static(const char* name, Func&& f, Extra&&... extra) {
+    using F = std::remove_reference_t<Func>;
+    static_assert(!std::is_member_pointer_v<F>,
+                  "anybind::class_::def_static expects a callable without an instance");
+
+    if constexpr (std::is_pointer_v<F>) {
+      if (!f) throw std::invalid_argument("anybind: null static method pointer");
+    }
+
+    auto record =
+        module_ref_.make_function<void>(std::forward<Func>(f), std::forward<Extra>(extra)...);
+    module_ref_.add_method(index_, name, std::move(record), module_::member_target::constructor);
     return *this;
   }
 
