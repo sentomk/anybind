@@ -641,7 +641,28 @@ constexpr ts_dir flip_dir(ts_dir d) noexcept { return d == ts_dir::in ? ts_dir::
 struct ts_context {
   std::string (*resolve_bound)(void* user_data, const void* id) = nullptr;
   void* user_data = nullptr;
+  /*
+   * Write a placeholder for each bound class instead of its name, so that a
+   * signature rendered before the class is registered still gets the right
+   * name later (see `resolve_bound_placeholders`).
+   */
+  bool defer_bound = false;
 };
+
+/* Placeholder for bound class `id`: '\x01', the ID in hex, '\x02'. */
+inline void append_bound_placeholder(std::string& out, const void* id) {
+  constexpr char digits[] = "0123456789abcdef";
+  auto bits = reinterpret_cast<uintptr_t>(id);
+  char hex[sizeof(uintptr_t) * 2];
+  size_t n = 0;
+  do {
+    hex[n++] = digits[bits & 0xf];
+    bits >>= 4;
+  } while (bits != 0);
+  out += '\x01';
+  while (n > 0) out += hex[--n];
+  out += '\x02';
+}
 
 template <typename Node, ts_dir Dir>
 struct ts_resolve {
@@ -1029,7 +1050,9 @@ template <typename T>
 struct ts_serializer<anybind::ts::bound<T>> {
   template <ts_dir>
   static void write(std::string& out, const ts_context& ctx) {
-    if (ctx.resolve_bound) {
+    if (ctx.defer_bound) {
+      append_bound_placeholder(out, type_id<intrinsic_t<T>>());
+    } else if (ctx.resolve_bound) {
       out += ctx.resolve_bound(ctx.user_data, type_id<intrinsic_t<T>>());
     } else {
       out += "unknown";
@@ -1405,12 +1428,36 @@ class type_registry {
   std::vector<std::pair<const void*, std::unique_ptr<void, void (*)(void*)>>> user_data_;
 };
 
-inline std::string resolve_bound_type(void* user_data, const void* id) {
-  auto* reg = static_cast<const type_registry*>(user_data);
-  if (reg != nullptr) {
-    if (const type_info* info = reg->find(id)) return info->name;
+/*
+ * Written in place of a class that is used in a signature but never bound with
+ * `class_<T>`. The stub generator fails on it; at run time it is only a type.
+ */
+constexpr std::string_view unregistered_class_ts = "unknown /* anybind: class not registered */";
+
+/* Replaces bound class placeholders with the names registered in `reg`. */
+inline std::string resolve_bound_placeholders(std::string_view text, const type_registry* reg,
+                                              std::string_view unregistered = "unknown") {
+  std::string out;
+  out.reserve(text.size());
+  size_t pos = 0;
+  while (pos < text.size()) {
+    const size_t begin = text.find('\x01', pos);
+    const size_t end = begin == std::string_view::npos ? begin : text.find('\x02', begin);
+    if (end == std::string_view::npos) {
+      out.append(text.substr(pos));
+      break;
+    }
+    out.append(text.substr(pos, begin - pos));
+    uintptr_t bits = 0;
+    for (size_t i = begin + 1; i < end; ++i) {
+      const char c = text[i];
+      bits = (bits << 4) | static_cast<uintptr_t>(c <= '9' ? c - '0' : c - 'a' + 10);
+    }
+    const type_info* info = reg ? reg->find(reinterpret_cast<const void*>(bits)) : nullptr;
+    out.append(info ? std::string_view(info->name) : unregistered);
+    pos = end + 1;
   }
-  return "unknown";
+  return out;
 }
 
 /* === Callable introspection === */
@@ -1952,8 +1999,10 @@ struct overload_set {
       if (overloads[i]->try_call(env, self, argv, argc, &result, &mismatches[i])) return result;
     }
     std::string message = "no overload of " + name + "() matches the arguments:";
+    const type_registry* registry = type_registry::try_get(env);
     for (size_t i = 0; i < overloads.size(); ++i) {
-      message += "\n  " + name + overloads[i]->signature + "\n    " + mismatches[i];
+      message += "\n  " + name + resolve_bound_placeholders(overloads[i]->signature, registry) +
+                 "\n    " + mismatches[i];
     }
     throw type_error(message);
   }
@@ -2808,7 +2857,12 @@ class module_ {
     bool is_class;
   };
 
-  detail::ts_context ts_context() const { return {&detail::resolve_bound_type, registry_}; }
+  /* Class names are resolved when the declarations are rendered (`render_dts`). */
+  detail::ts_context ts_context() const {
+    detail::ts_context ctx;
+    ctx.defer_bound = true;
+    return ctx;
+  }
 
   void append_overload(export_entry& entry, std::unique_ptr<detail::overload_base> record) {
     entry.signatures.push_back(record->signature);
@@ -2940,7 +2994,9 @@ class module_ {
       }
       out += " };\n";
     }
-    return out;
+    // Resolve class names now, so classes registered after a signature that uses
+    // them (or after their own constructors) still get their names.
+    return detail::resolve_bound_placeholders(out, registry_, detail::unregistered_class_ts);
   }
 
   napi_env env_;

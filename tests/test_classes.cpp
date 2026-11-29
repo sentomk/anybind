@@ -40,6 +40,35 @@ struct Wide {
   Wide(int, int, int, int, int, int, int, int, int n) : ninth(n) {}
 };
 
+/* Registered after functions and constructors that use it in their signatures. */
+struct Later {
+  Later() = default;
+  Later(const Later&) = default;
+};
+
+}  // namespace
+
+namespace anybind::detail {
+
+/* Stands in for the class caster (not implemented yet) to put the class in signatures. */
+template <>
+struct type_caster<Later> {
+  using ts = anybind::ts::bound<Later>;
+  static Later from_js(napi_env env, napi_value value) {
+    expect_type(env, value, napi_object, "Later");
+    return {};
+  }
+  static napi_value to_js(napi_env env, const Later&) {
+    napi_value object = nullptr;
+    check(env, napi_create_object(env, &object));
+    return object;
+  }
+};
+
+}  // namespace anybind::detail
+
+namespace {
+
 template <typename T>
 T& unwrap_instance(anybind::object object) {
   napi_env env = object.env();
@@ -85,5 +114,11 @@ ANYBIND_MODULE(test_classes, m) {
   sample.def(anybind::init<int, int>{}, "first"_a, "second"_a);
 
   anybind::class_<Wide>(m, "Wide", anybind::init<int, int, int, int, int, int, int, int, int>{});
+
+  // Signatures that use a class before it is registered still get its name.
+  m.def("useLater", [](const Later& later) { return later; }, "later"_a);
+  m.def("pick", [](const Later&) { return 1; }, "later"_a);
+  m.def("pick", [](const std::string&) { return 2; }, "text"_a);
+  anybind::class_<Later>(m, "Later").def(anybind::init<const Later&>{}, "other"_a);
   m.def("ninth", [](anybind::object object) { return unwrap_instance<Wide>(object).ninth; });
 }

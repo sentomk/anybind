@@ -1,0 +1,32 @@
+/*
+ * A module whose signatures use a class that is never bound with class_<T>:
+ * build-time stub generation must fail, while the addon itself loads.
+ */
+#include <anybind/anybind.h>
+
+namespace {
+
+struct Ghost {};
+
+}  // namespace
+
+namespace anybind::detail {
+
+template <>
+struct type_caster<Ghost> {
+  using ts = anybind::ts::bound<Ghost>;
+  static Ghost from_js(napi_env, napi_value) { return {}; }
+  static napi_value to_js(napi_env env, Ghost) {
+    napi_value u = nullptr;
+    check(env, napi_get_undefined(env, &u));
+    return u;
+  }
+};
+
+}  // namespace anybind::detail
+
+ANYBIND_MODULE(test_stubgen_unbound, m) {
+  using namespace anybind::literals;
+  m.def("haunt", [](Ghost g) { return g; }, "ghost"_a);
+  m.def("ping", [] { return 1; });
+}

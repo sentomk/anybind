@@ -1,4 +1,4 @@
-foreach(addon test_basic test_defaults test_bad_default test_ts test_registry test_classes test_handles test_stl test_bigint test_struct test_callbacks test_overloads test_stubgen_unsupported)
+foreach(addon test_basic test_defaults test_bad_default test_ts test_registry test_classes test_handles test_stl test_bigint test_struct test_callbacks test_overloads test_stubgen_unsupported test_stubgen_unbound)
   anybind_add_module(${addon} ${addon}.cpp)
   # The generator expression keeps multi-config generators (Visual Studio)
   # from appending a per-configuration subdirectory.
@@ -18,7 +18,7 @@ foreach(addon test_basic test_defaults test_ts test_registry test_classes test_h
 endforeach()
 
 # Stub generators whose run must fail: the suite runs them and checks the error.
-foreach(addon test_bad_default test_stubgen_unsupported)
+foreach(addon test_bad_default test_stubgen_unsupported test_stubgen_unbound)
   anybind_add_stubgen(${addon})
   set_target_properties(${addon}_stubgen PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/tests/stubgen>")
