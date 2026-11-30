@@ -1501,7 +1501,10 @@ export function registerTests(test) {
       name: "TypeError",
       message: /registered value of enum Color/,
     });
-    assert.throws(() => e.invalidLimit(), TypeError);
+    assert.throws(() => e.invalidLimit(), {
+      name: "TypeError",
+      message: /registered value of enum size-limit$/,
+    });
     for (const args of [[], [undefined]]) {
       assert.equal(e.defaultColor(...args), e.Color.Green);
       assert.throws(() => e.invalidDefaultColor(...args), {

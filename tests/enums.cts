@@ -1,13 +1,18 @@
 import {
+  Record as BoundRecord,
   Color,
   type Empty,
   echoColor,
   echoFlag,
+  echoKeyof,
   echoLimit,
   default as Flag,
+  keyof as Key,
   "size-limit" as Limit,
 } from "../build/tests/test_enums";
 
+const _colors: Record<string, Color> = BoundRecord.colors();
+const _key: Key = echoKeyof(Key.First);
 const green: Color = echoColor(Color["also-green"]);
 const _flag: Flag = echoFlag(Flag.Off);
 const limit: Limit = echoLimit(Limit["max-safe"]);

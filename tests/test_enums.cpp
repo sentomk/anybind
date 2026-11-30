@@ -17,6 +17,18 @@ enum Limit : uint64_t { Max = 9007199254740991ULL, TooLarge = UINT64_MAX };
 enum class Flag : bool { Off, On };
 enum class Empty {};
 struct Other {};
+struct Record {};
+template <int I>
+struct Keyword {
+  enum class Value { First };
+};
+
+template <int I>
+void bind_keyword(anybind::module_& m, const char* name, const char* function) {
+  using E = typename Keyword<I>::Value;
+  anybind::enum_<E>(m, name).value("First", E::First);
+  m.def(function, [](E value) { return value; });
+}
 struct Palette {
   Color color = static_cast<Color>(0);
 };
@@ -73,6 +85,14 @@ ANYBIND_MODULE(test_enums, m) {
   limit.value("max-safe", Max).value(R"(a\"/* anybind: type not registered */)", Max);
   anybind::enum_<Flag>(m, "default").value("Off", Flag::Off).value("On", Flag::On);
   anybind::enum_<Empty>(m, "Empty");
+  anybind::class_<Record>(m, "Record").def_static("colors", [] {
+    return std::map<std::string, Color>{{"red", Color::Red}};
+  });
+  bind_keyword<0>(m, "as", "echoAs");
+  bind_keyword<1>(m, "keyof", "echoKeyof");
+  bind_keyword<2>(m, "infer", "echoInfer");
+  bind_keyword<3>(m, "readonly", "echoReadonly");
+  bind_keyword<4>(m, "unique", "echoUnique");
 
   // The builder still refers to its original export after later registrations.
   color.value("also-green", Color::Alias).value("__proto__", Color::Red).value("a\1b", Color::Red);

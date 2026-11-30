@@ -1336,6 +1336,7 @@ struct type_caster<std::variant<Ts...>> {
 struct type_info {
   const void* id = nullptr;
   std::string name;
+  std::string ts_alias;
   napi_type_tag tag{0, 0};
   napi_ref export_ref = nullptr;
   // Every registered enum value is exactly representable as a JavaScript number.
@@ -1407,17 +1408,18 @@ class type_registry {
   }
 
   /* Takes ownership of `export_ref` (if non-null), including on error paths. */
-  type_info& register_type(napi_env env, const void* id, std::string name,
-                           napi_ref export_ref = nullptr) {
+  type_info& register_type(napi_env env, const void* id, std::string_view name,
+                           napi_ref export_ref = nullptr, std::string_view ts_alias = {}) {
     if (types_.find(id) != types_.end()) {
       if (export_ref != nullptr) napi_delete_reference(env, export_ref);
-      throw std::runtime_error("anybind: type '" + name +
+      throw std::runtime_error("anybind: type '" + std::string(name) +
                                "' is already registered in this environment");
     }
     try {
       auto info = std::make_unique<type_info>();
       info->id = id;
-      info->name = std::move(name);
+      info->name = name;
+      info->ts_alias = ts_alias;
       info->tag = napi_type_tag{env_salt_, ++next_tag_id_};
       auto [it, inserted] = types_.emplace(id, std::move(info));
       (void)inserted;
@@ -1439,7 +1441,7 @@ class type_registry {
 
   template <typename T>
   type_info& register_type(napi_env env, std::string name, napi_ref export_ref = nullptr) {
-    return register_type(env, type_id<intrinsic_t<T>>(), std::move(name), export_ref);
+    return register_type(env, type_id<intrinsic_t<T>>(), name, export_ref);
   }
 
   const type_info* find(const void* id) const noexcept {
@@ -1564,9 +1566,11 @@ struct type_caster<E, std::enable_if_t<std::is_enum_v<E>>> {
 /* Stub generation fails if a signature still contains an unresolved type name. */
 constexpr std::string_view unregistered_type_ts = "unknown /* anybind: type not registered */";
 
-/* Replaces bound class placeholders with the names registered in `reg`. */
+enum class signature_use { declaration, diagnostic };
+
+/* Resolve bound types to local names in declarations and JS export names in diagnostics. */
 inline std::string resolve_bound_placeholders(std::string_view text, const type_registry* reg,
-                                              std::string_view unregistered = "unknown") {
+                                              signature_use use) {
   std::string out;
   out.reserve(text.size());
   size_t pos = 0;
@@ -1584,7 +1588,12 @@ inline std::string resolve_bound_placeholders(std::string_view text, const type_
       bits = (bits << 4) | static_cast<uintptr_t>(c <= '9' ? c - '0' : c - 'a' + 10);
     }
     const type_info* info = reg ? reg->find(reinterpret_cast<const void*>(bits)) : nullptr;
-    out.append(info ? std::string_view(info->name) : unregistered);
+    if (info) {
+      out += use == signature_use::declaration && !info->ts_alias.empty() ? info->ts_alias
+                                                                          : info->name;
+    } else {
+      out += use == signature_use::declaration ? unregistered_type_ts : "unknown";
+    }
     pos = end + 1;
   }
   return out;
@@ -2227,8 +2236,10 @@ struct overload_set {
     std::string message = "no overload of " + name + "() matches the arguments:";
     const type_registry* registry = type_registry::try_get(env);
     for (size_t i = 0; i < overloads.size(); ++i) {
-      message += "\n  " + name + resolve_bound_placeholders(overloads[i]->signature, registry) +
-                 "\n    " + mismatches[i];
+      message +=
+          "\n  " + name +
+          resolve_bound_placeholders(overloads[i]->signature, registry, signature_use::diagnostic) +
+          "\n    " + mismatches[i];
     }
     throw type_error(message);
   }
@@ -3234,12 +3245,14 @@ class module_ {
       throw std::runtime_error("anybind: export name '" + std::string(name) +
                                "' is already in use");
     }
-    // These names are restricted in class declarations or value/type pairs.
+    // TypeScript restricts some bindings or parses them as type operators.
+    // Keep the built-in Record<K, V> available for dictionary signatures.
     constexpr std::string_view restricted[] = {
-        "any",        "arguments", "await",     "bigint",    "boolean", "eval",
-        "implements", "interface", "intrinsic", "let",       "never",   "number",
-        "object",     "package",   "private",   "protected", "public",  "static",
-        "string",     "symbol",    "undefined", "unknown",   "yield"};
+        "Record",  "any",       "arguments",  "as",       "await",     "bigint",
+        "boolean", "eval",      "implements", "infer",    "interface", "intrinsic",
+        "keyof",   "let",       "never",      "number",   "object",    "package",
+        "private", "protected", "public",     "readonly", "static",    "string",
+        "symbol",  "undefined", "unique",     "unknown",  "yield"};
     bool needs_alias = false;
     for (auto word : restricted) {
       if (word == name) needs_alias = true;
@@ -3248,13 +3261,12 @@ class module_ {
   }
 
   size_t publish_type(export_entry entry, const void* id, napi_value value) {
-    std::string type_name = entry.local.empty() ? entry.name : entry.local;
     entries_.push_back(std::move(entry));
     try {
       napi_ref ref = nullptr;
       detail::check(env_, napi_create_reference(env_, value, 1, &ref));
-      auto& info = registry_->register_type(env_, id, std::move(type_name), ref);
       auto& added = entries_.back();
+      auto& info = registry_->register_type(env_, id, added.name, ref, added.local);
       added.type = &info;
       try {
         auto declarations = render_dts();
@@ -3511,7 +3523,7 @@ class module_ {
     }
     // Resolve class names now, so classes registered after a signature that uses
     // them (or after their own constructors) still get their names.
-    return detail::resolve_bound_placeholders(out, registry_, detail::unregistered_type_ts);
+    return detail::resolve_bound_placeholders(out, registry_, detail::signature_use::declaration);
   }
 
   napi_env env_;
