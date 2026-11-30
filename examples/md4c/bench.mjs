@@ -19,7 +19,7 @@ async function createParsers() {
     new URL("./build/md4c.node", import.meta.url),
   );
 
-  /** @type {typeof import("./md4c.d.ts")} */
+  /** @type {typeof import("./build/md4c.d.ts")} */
   const md4c = require(addonPath);
 
   const parsers = [{ name: "anybind+md4c", render: (md) => md4c.toHtml(md) }];
