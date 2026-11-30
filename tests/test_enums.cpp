@@ -70,7 +70,7 @@ ANYBIND_MODULE(test_enums, m) {
 
   anybind::enum_<Limit> limit(m, "size-limit");
   expect_rejected<std::range_error>([&] { limit.value("tooLarge", TooLarge); });
-  limit.value("max-safe", Max);
+  limit.value("max-safe", Max).value(R"(a\"/* anybind: type not registered */)", Max);
   anybind::enum_<Flag>(m, "default").value("Off", Flag::Off).value("On", Flag::On);
   anybind::enum_<Empty>(m, "Empty");
 

@@ -1424,6 +1424,7 @@ export function registerTests(test) {
     );
     assert.match(r.stderr, /\n {2}export function haunt\(ghost: unknown/);
     assert.match(r.stderr, /export function missing\(\): unknown/);
+    assert.doesNotMatch(r.stderr, /readonly/);
     assert.throws(() => addon.missing(), /enum is not registered/);
   });
 
@@ -1454,7 +1455,10 @@ export function registerTests(test) {
       Object.getOwnPropertyDescriptor(e.Color, "__proto__").value,
       -1,
     );
-    assert.deepEqual(Object.keys(e["size-limit"]), ["max-safe"]);
+    assert.deepEqual(Object.keys(e["size-limit"]), [
+      "max-safe",
+      'a\\"/* anybind: type not registered */',
+    ]);
     assert.equal(e["size-limit"]["max-safe"], Number.MAX_SAFE_INTEGER);
     assert.deepEqual(e.default, { Off: 0, On: 1 });
     assert.deepEqual(Object.keys(e.Empty), []);

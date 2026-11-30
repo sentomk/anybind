@@ -10,6 +10,7 @@
 #include <stdio.h>
 
 #include <string>
+#include <string_view>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -20,6 +21,28 @@
 
 // Defined by ANYBIND_MODULE (through NAPI_MODULE_INIT) in the binding sources.
 extern "C" napi_value NAPI_CDECL napi_register_module_v1(napi_env env, napi_value exports);
+
+namespace {
+
+constexpr std::string_view unregistered = "/* anybind: type not registered */";
+
+/* Generated TypeScript quotes arbitrary names with double-quoted string literals. */
+bool has_unregistered_type(std::string_view text) {
+  if (text.find(unregistered) == std::string_view::npos) return false;
+  bool quoted = false;
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '"') {
+      quoted = !quoted;
+    } else if (quoted && text[i] == '\\') {
+      ++i;
+    } else if (!quoted && text[i] == '/' && text.substr(i, unregistered.size()) == unregistered) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
   if (argc > 2) {
@@ -45,9 +68,7 @@ int main(int argc, char** argv) {
   }
   anybind_stubgen::destroy_env(env);
 
-  // Written by anybind for a type used in a signature without a binding.
-  const std::string unregistered = "/* anybind: type not registered */";
-  if (dts.find(unregistered) != std::string::npos) {
+  if (has_unregistered_type(dts)) {
     fprintf(stderr,
             "anybind-stubgen: these declarations use a C++ type that is not bound with "
             "anybind::class_<T> or anybind::enum_<E>:\n");
@@ -56,7 +77,7 @@ int main(int argc, char** argv) {
       size_t end = dts.find('\n', start);
       if (end == std::string::npos) end = dts.size();
       const std::string line = dts.substr(start, end - start);
-      if (line.find(unregistered) != std::string::npos) fprintf(stderr, "  %s\n", line.c_str());
+      if (has_unregistered_type(line)) fprintf(stderr, "  %s\n", line.c_str());
       start = end + 1;
     }
     return 1;

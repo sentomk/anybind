@@ -8,6 +8,7 @@ namespace {
 
 struct Ghost {};
 
+enum class Bound { Value };
 enum class Missing { Value };
 
 }  // namespace
@@ -30,6 +31,7 @@ struct type_caster<Ghost> {
 ANYBIND_MODULE(test_stubgen_unbound, m) {
   using namespace anybind::literals;
   m.def("haunt", [](Ghost g) { return g; }, "ghost"_a);
+  anybind::enum_<Bound>(m, "Bound").value("/* anybind: type not registered */", Bound::Value);
   m.def("missing", [] { return Missing::Value; });
   m.def("ping", [] { return 1; });
 }
