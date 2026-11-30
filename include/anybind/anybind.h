@@ -2289,14 +2289,12 @@ napi_value convert_return(napi_env env, napi_value parent, R&& value) {
                   "anybind: return policies apply to bound class pointers and references");
     return type_caster<V>::to_js(env, std::forward<R>(value));
   } else {
-    auto* ptr = [&] {
-      if constexpr (pointer)
-        return value;
-      else
-        return std::addressof(value);
-    }();
+    Target* ptr;
     if constexpr (pointer) {
+      ptr = value;
       if (!ptr) return js_null(env);
+    } else {
+      ptr = std::addressof(value);
     }
     if constexpr (std::is_same_v<Policy, P::automatic_t> ||
                   std::is_same_v<Policy, P::take_ownership_t>) {
