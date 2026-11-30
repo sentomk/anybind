@@ -1316,9 +1316,12 @@ export function registerTests(test) {
     assert.equal(desc.get.call(second), 12);
     first["count-text"] = "23";
     assert.equal(first["count-text"], 23);
-    assert.throws(() => {
-      first.count = "bad";
-    }, TypeError);
+    assert.throws(
+      () => {
+        first.count = "bad";
+      },
+      { name: "TypeError", message: "Counter.count: expected number" },
+    );
     assert.throws(
       () => {
         first.count = -1;
@@ -1497,13 +1500,15 @@ export function registerTests(test) {
     }
     assert.throws(() => e.echoFlag(2), TypeError);
     assert.throws(() => e.echoLimit(2 ** 53), TypeError);
+    // C++ producing an unregistered value is a plain Error, not a TypeError.
     assert.throws(() => e.unlistedColor(), {
-      name: "TypeError",
-      message: /registered value of enum Color/,
+      name: "Error",
+      message:
+        /cannot convert 0 to enum Color: it is not a registered value \(bind the enum with anybind::flags/,
     });
     assert.throws(() => e.invalidLimit(), {
-      name: "TypeError",
-      message: /registered value of enum size-limit$/,
+      name: "Error",
+      message: /cannot convert 18446744073709551615 to enum size-limit/,
     });
     for (const args of [[], [undefined]]) {
       assert.equal(e.defaultColor(...args), e.Color.Green);
@@ -1531,6 +1536,28 @@ export function registerTests(test) {
     assert.equal(e.pick(2), true);
     assert.equal(e.pick(7), false);
     assert.match(e.__anybind_dts__, /echoColor\(color: Color\): Color;/);
+  });
+
+  test("converts combinations of flag enum values", () => {
+    const e = require(
+      fileURLToPath(new URL("../build/tests/test_enums.node", import.meta.url)),
+    );
+    assert.equal(e.Perm.Read, 1);
+    assert.equal(e.combine(e.Perm.Read, e.Perm.Write), 3);
+    assert.equal(e.combine(3, e.Perm.Exec), 7);
+    assert.equal(e.combine(0, 0), 0);
+    for (const value of [-1, 1.5, 2 ** 32, NaN, "1", 1n]) {
+      assert.throws(() => e.combine(value, 0), {
+        name: "TypeError",
+        message:
+          /argument 1 \(a\): expected (an integer value of enum Perm|number)/,
+      });
+    }
+    assert.match(e.__anybind_dts__, /export type Perm = number;/);
+    assert.match(
+      e.__anybind_dts__,
+      /export function combine\(a: Perm, b: Perm\): Perm;/,
+    );
   });
 
   test("generates the same .d.ts at build time as at run time", () => {

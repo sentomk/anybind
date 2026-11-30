@@ -153,9 +153,19 @@ export type Color = 0 | 1;
 
 Bound functions can take and return the enum type. A C++ signature such as
 `Color echo(Color color)` becomes `echo(color: Color): Color`. Both directions
-accept only registered numeric values. Invalid arguments and returns raise a
-JavaScript `TypeError`. The same membership check applies when a call uses a
+accept only registered numeric values. An invalid argument raises a JavaScript
+`TypeError`; a C++ value that is not registered raises an `Error` when it is
+converted to JavaScript. The same membership check applies when a call uses a
 native default, including an enum inside a container or a bound struct.
+
+For bit flags, pass `anybind::flags`. Any integer in range of the underlying
+type then converts in both directions, so combinations such as `Read | Write`
+work, and the generated type is `number`:
+
+```cpp
+enum class Perm : uint32_t { Read = 1, Write = 2 };
+anybind::enum_<Perm>(m, "Perm", anybind::flags).value("Read", Perm::Read).value("Write", Perm::Write);
+```
 
 ## Design goals
 

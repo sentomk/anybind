@@ -183,6 +183,17 @@ struct bigint {
 template <typename... Args>
 struct init {};
 
+/**
+ * Marks an `enum_<E>` as a set of bit flags: any integer combination of its
+ * values converts in both directions, and its TypeScript type is `number`.
+ *
+ *  anybind::enum_<Perm>(m, "Perm", anybind::flags).value("Read", Perm::Read);
+ */
+struct flags_t {
+  explicit constexpr flags_t() = default;
+};
+inline constexpr flags_t flags{};
+
 class module_;
 
 namespace detail {
@@ -1341,6 +1352,8 @@ struct type_info {
   napi_ref export_ref = nullptr;
   // Every registered enum value is exactly representable as a JavaScript number.
   std::unordered_set<double> enum_values;
+  // Bound with anybind::flags: any integer in range converts, not only registered values.
+  bool enum_flags = false;
   // JS can retain an accessor function after its property is deleted.
   std::vector<std::shared_ptr<void>> accessors;
 };
@@ -1537,29 +1550,54 @@ template <typename E>
 struct type_caster<E, std::enable_if_t<std::is_enum_v<E>>> {
   using ts = anybind::ts::bound<E>;
   static constexpr uint32_t js_kinds = js_kind::number;
+  using underlying = std::underlying_type_t<E>;
 
-  static void require_member(napi_env env, double number) {
+  static const type_info& info_for(napi_env env) {
     const auto* registry = type_registry::try_get(env);
     const auto* info = registry ? registry->find<E>() : nullptr;
     if (!info) throw std::runtime_error("anybind: enum is not registered in this environment");
-    if (!info->enum_values.count(number))
-      throw type_error("expected a registered value of enum " + info->name);
+    return *info;
+  }
+
+  /* Whether a JS number is an exact, safe integer in range of the underlying type. */
+  static bool fits(double number) {
+    constexpr double max_safe = 9007199254740991.0;
+    using limits = std::numeric_limits<underlying>;
+    // Bounds beyond the safe range are clamped to it, so they convert exactly.
+    const double lo = std::max(-max_safe, static_cast<double>(limits::min()));
+    const double hi = std::min(max_safe, static_cast<double>(limits::max()));
+    return number >= lo && number <= hi && std::trunc(number) == number;
   }
 
   static E from_js(napi_env env, napi_value value) {
     double number = type_caster<double>::from_js(env, value);
-    require_member(env, number);
-    return static_cast<E>(number);
+    const auto& info = info_for(env);
+    if (info.enum_flags) {
+      if (!fits(number)) throw type_error("expected an integer value of enum " + info.name);
+    } else if (!info.enum_values.count(number)) {
+      throw type_error("expected a registered value of enum " + info.name);
+    }
+    return static_cast<E>(static_cast<underlying>(number));
   }
 
   static void validate_default(napi_env env, E value) {
-    require_member(env, static_cast<double>(value));
+    const auto& info = info_for(env);
+    if (!info.enum_flags && !info.enum_values.count(static_cast<double>(value)))
+      throw type_error("expected a registered value of enum " + info.name);
   }
 
   static napi_value to_js(napi_env env, E value) {
-    double number = static_cast<double>(value);
-    require_member(env, number);
-    return type_caster<double>::to_js(env, number);
+    const auto number = +static_cast<underlying>(value);
+    const auto& info = info_for(env);
+    // This is C++ producing a value, not bad JS input, so these are plain Errors.
+    if (!info.enum_flags && !info.enum_values.count(static_cast<double>(value))) {
+      throw std::runtime_error("anybind: cannot convert " + std::to_string(number) + " to enum " +
+                               info.name +
+                               ": it is not a registered value (bind the enum with "
+                               "anybind::flags to allow combinations)");
+    }
+    // The integer caster rejects 64-bit values outside the safe range.
+    return type_caster<decltype(number)>::to_js(env, number);
   }
 };
 
@@ -1941,6 +1979,8 @@ template <typename Owner, typename Getter, typename Setter>
 struct property_accessors {
   Getter getter;
   Setter setter;
+  /* `Class.property`, prefixed to setter conversion errors. */
+  std::string name;
 
   template <bool Write>
   static napi_value invoke(napi_env env, napi_callback_info info) {
@@ -1968,7 +2008,13 @@ struct property_accessors {
     if constexpr (Write) {
       if (!argc) throw type_error("anybind: property setter requires a value");
       using A = typename function_traits<Setter>::template arg_type<0>;
-      storage_t<A> stored = type_caster<intrinsic_t<A>>::from_js(env, value);
+      storage_t<A> stored = [&] {
+        try {
+          return type_caster<intrinsic_t<A>>::from_js(env, value);
+        } catch (const type_error& e) {
+          throw type_error(name + ": " + e.what());
+        }
+      }();
       (void)std::invoke(setter, receiver..., forward_arg<A>(stored));
       napi_value undefined;
       check(env, napi_get_undefined(env, &undefined));
@@ -3176,6 +3222,7 @@ class module_ {
 
   struct enum_binding {
     std::vector<enum_member> members;
+    bool flags = false;
   };
 
   struct export_entry {
@@ -3303,11 +3350,14 @@ class module_ {
     return publish_type({name, std::move(local), std::move(binding)}, id, ctor);
   }
 
-  size_t add_enum(const char* name, const void* id) {
+  size_t add_enum(const char* name, const void* id, bool flags) {
     auto local = type_local_name(name);
     napi_value object = nullptr;
     detail::check(env_, napi_create_object(env_, &object));
-    return publish_type({name, std::move(local), enum_binding{}}, id, object);
+    const size_t index =
+        publish_type({name, std::move(local), enum_binding{{}, flags}}, id, object);
+    entries_[index].type->enum_flags = flags;
+    return index;
   }
 
   void add_enum_value(size_t index, const char* name, int64_t value, napi_value js_value) {
@@ -3441,7 +3491,8 @@ class module_ {
           detail::ts_dir::in, ctx);
       desc.setter = accessors::template invoke<true>;
     }
-    auto callbacks = std::make_shared<accessors>(accessors{std::move(getter), std::move(setter)});
+    auto callbacks = std::make_shared<accessors>(
+        accessors{std::move(getter), std::move(setter), entry.name + "." + name});
     desc.data = callbacks.get();
     define_member(entry, {name, std::move(types), target}, desc, std::move(callbacks));
   }
@@ -3474,7 +3525,9 @@ class module_ {
     }
     out += "};\n";
     if (entry.local.empty()) out += "export ";
-    out += "type " + name + " = " + (values.empty() ? "never" : values) + ";\n";
+    // Flags combine freely, so any number is a valid value.
+    const std::string type = binding.flags ? "number" : values.empty() ? "never" : values;
+    out += "type " + name + " = " + type + ";\n";
   }
 
   std::string render_dts() const {
@@ -3541,7 +3594,11 @@ class enum_ {
 
  public:
   enum_(module_& m, const char* name)
-      : module_ref_(m), index_(m.add_enum(name, detail::type_id<E>())) {}
+      : module_ref_(m), index_(m.add_enum(name, detail::type_id<E>(), false)) {}
+
+  /** Binds a bit-flag enum: integer combinations of its values convert too. */
+  enum_(module_& m, const char* name, flags_t)
+      : module_ref_(m), index_(m.add_enum(name, detail::type_id<E>(), true)) {}
 
   /** Adds a named value. Different names may refer to the same numeric value. */
   enum_& value(const char* name, E value) {

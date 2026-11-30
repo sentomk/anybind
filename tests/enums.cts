@@ -1,6 +1,7 @@
 import {
   Record as BoundRecord,
   Color,
+  combine,
   type Empty,
   echoColor,
   echoFlag,
@@ -9,6 +10,7 @@ import {
   default as Flag,
   keyof as Key,
   "size-limit" as Limit,
+  Perm,
 } from "../build/tests/test_enums";
 
 const _colors: Record<string, Color> = BoundRecord.colors();
@@ -23,3 +25,5 @@ echoColor(1);
 Color.Green = green;
 // @ts-expect-error An empty enum has no values.
 const _empty: Empty = 0;
+// Flag enums accept any combination of their values.
+const _rw: Perm = combine(Perm.Read, Perm.Write | Perm.Exec);

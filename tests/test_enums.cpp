@@ -16,6 +16,7 @@ enum class Color : int { Red = -1, Green = 2, Alias = Green };
 enum Limit : uint64_t { Max = 9007199254740991ULL, TooLarge = UINT64_MAX };
 enum class Flag : bool { Off, On };
 enum class Empty {};
+enum class Perm : uint32_t { Read = 1, Write = 2, Exec = 4 };
 struct Other {};
 struct Record {};
 template <int I>
@@ -85,6 +86,16 @@ ANYBIND_MODULE(test_enums, m) {
   limit.value("max-safe", Max).value(R"(a\"/* anybind: type not registered */)", Max);
   anybind::enum_<Flag>(m, "default").value("Off", Flag::Off).value("On", Flag::On);
   anybind::enum_<Empty>(m, "Empty");
+  anybind::enum_<Perm>(m, "Perm", anybind::flags)
+      .value("Read", Perm::Read)
+      .value("Write", Perm::Write)
+      .value("Exec", Perm::Exec);
+  m.def(
+      "combine",
+      [](Perm a, Perm b) {
+        return static_cast<Perm>(static_cast<uint32_t>(a) | static_cast<uint32_t>(b));
+      },
+      "a"_a, "b"_a);
   anybind::class_<Record>(m, "Record").def_static("colors", [] {
     return std::map<std::string, Color>{{"red", Color::Red}};
   });
