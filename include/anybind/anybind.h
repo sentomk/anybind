@@ -3350,13 +3350,13 @@ class module_ {
     return publish_type({name, std::move(local), std::move(binding)}, id, ctor);
   }
 
-  size_t add_enum(const char* name, const void* id, bool flags) {
+  size_t add_enum(const char* name, const void* id, bool is_flags) {
     auto local = type_local_name(name);
     napi_value object = nullptr;
     detail::check(env_, napi_create_object(env_, &object));
     const size_t index =
-        publish_type({name, std::move(local), enum_binding{{}, flags}}, id, object);
-    entries_[index].type->enum_flags = flags;
+        publish_type({name, std::move(local), enum_binding{{}, is_flags}}, id, object);
+    entries_[index].type->enum_flags = is_flags;
     return index;
   }
 
