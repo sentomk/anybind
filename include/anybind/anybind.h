@@ -632,6 +632,15 @@ struct type_caster<std::string_view> {
   }
 };
 
+/* A temporary container may transfer its elements, including move-only holders. */
+template <typename Container, typename Elem>
+decltype(auto) forward_element(Elem& elem) {
+  if constexpr (std::is_lvalue_reference_v<Container>)
+    return std::as_const(elem);
+  else
+    return std::move(elem);
+}
+
 template <typename T>
 struct type_caster<std::optional<T>> {
   using ts = anybind::ts::union_<ts_of<T>, anybind::ts::undefined>;
@@ -646,13 +655,14 @@ struct type_caster<std::optional<T>> {
     if (actual == napi_undefined) return std::nullopt;
     return result_t(type_caster<intrinsic_t<T>>::from_js(env, value));
   }
-  static napi_value to_js(napi_env env, const std::optional<T>& value) {
+  template <typename Container>
+  static napi_value to_js(napi_env env, Container&& value) {
     if (!value.has_value()) {
       napi_value u = nullptr;
       check(env, napi_get_undefined(env, &u));
       return u;
     }
-    return type_caster<intrinsic_t<T>>::to_js(env, *value);
+    return type_caster<intrinsic_t<T>>::to_js(env, *std::forward<Container>(value));
   }
 };
 
@@ -683,7 +693,8 @@ struct type_caster<std::vector<T>> {
     }
     return result;
   }
-  static napi_value to_js(napi_env env, const std::vector<T>& value) {
+  template <typename Container>
+  static napi_value to_js(napi_env env, Container&& value) {
     if (value.size() > std::numeric_limits<uint32_t>::max()) {
       throw std::length_error("anybind: vector exceeds JavaScript array length limit");
     }
@@ -692,7 +703,7 @@ struct type_caster<std::vector<T>> {
     uint32_t i = 0;
     // Use forwarding reference so `std::vector<bool>` proxies do not warn.
     for (auto&& elem : value) {
-      napi_value js_elem = type_caster<elem_t>::to_js(env, elem);
+      napi_value js_elem = type_caster<elem_t>::to_js(env, forward_element<Container>(elem));
       check(env, napi_set_element(env, arr, i++, js_elem));
     }
     return arr;
@@ -751,12 +762,13 @@ struct type_caster<std::array<T, N>> {
     }
     return result;
   }
-  static napi_value to_js(napi_env env, const std::array<T, N>& value) {
+  template <typename Container>
+  static napi_value to_js(napi_env env, Container&& value) {
     napi_value arr = nullptr;
     check(env, napi_create_array_with_length(env, N, &arr));
     if constexpr (N > 0) {
       for (size_t i = 0; i < N; ++i) {
-        napi_value js_elem = type_caster<elem_t>::to_js(env, value[i]);
+        napi_value js_elem = type_caster<elem_t>::to_js(env, forward_element<Container>(value[i]));
         check(env, napi_set_element(env, arr, static_cast<uint32_t>(i), js_elem));
       }
     }
@@ -1308,15 +1320,15 @@ Map map_from_js(napi_env env, napi_value value) {
   return result;
 }
 
-template <typename Map, typename V>
-napi_value map_to_js(napi_env env, const Map& value) {
-  using elem_t = intrinsic_t<V>;
+template <typename Map>
+napi_value map_to_js(napi_env env, Map&& value) {
+  using elem_t = intrinsic_t<typename intrinsic_t<Map>::mapped_type>;
   napi_value obj = nullptr;
   check(env, napi_create_object(env, &obj));
-  for (const auto& [k, v] : value) {
+  for (auto& [k, v] : value) {
     napi_value js_key = nullptr;
     check(env, napi_create_string_utf8(env, k.data(), k.size(), &js_key));
-    napi_value js_val = type_caster<elem_t>::to_js(env, v);
+    napi_value js_val = type_caster<elem_t>::to_js(env, forward_element<Map>(v));
     define_own_property(env, obj, js_key, js_val);
   }
   return obj;
@@ -1334,7 +1346,10 @@ struct map_caster {
     }
   }
   static Map from_js(napi_env env, napi_value value) { return map_from_js<Map, V>(env, value); }
-  static napi_value to_js(napi_env env, const Map& value) { return map_to_js<Map, V>(env, value); }
+  template <typename Container>
+  static napi_value to_js(napi_env env, Container&& value) {
+    return map_to_js(env, std::forward<Container>(value));
+  }
 };
 
 template <typename V, typename Compare, typename Alloc>
@@ -1402,15 +1417,17 @@ struct type_caster<std::variant<Ts...>> {
     return from_js_impl(env, value, std::index_sequence_for<Ts...>{});
   }
 
-  static napi_value to_js(napi_env env, const variant_t& value) {
+  template <typename Container>
+  static napi_value to_js(napi_env env, Container&& value) {
     if (value.valueless_by_exception()) {
       throw std::runtime_error("anybind: variant is valueless by exception");
     }
     return std::visit(
-        [env](const auto& alt) -> napi_value {
-          return type_caster<intrinsic_t<decltype(alt)>>::to_js(env, alt);
+        [env](auto&& alt) -> napi_value {
+          return type_caster<intrinsic_t<decltype(alt)>>::to_js(env,
+                                                                std::forward<decltype(alt)>(alt));
         },
-        value);
+        std::forward<Container>(value));
   }
 };
 
@@ -3324,16 +3341,16 @@ struct type_caster<T, std::enable_if_t<anybind::struct_traits<T>::is_specialized
     }
   }
 
-  template <typename Field>
-  static void write_field(napi_env env, napi_value obj, const T& value, const Field& f) {
+  template <typename Value, typename Field>
+  static void write_field(napi_env env, napi_value obj, Value&& value, const Field& f) {
     using ValT = typename Field::value_type;
-    const auto& member = value.*(f.ptr);
+    auto&& member = std::forward<Value>(value).*(f.ptr);
     napi_value js_val = nullptr;
     if constexpr (Field::is_optional) {
       if (!member.has_value()) return;
-      js_val = type_caster<ValT>::to_js(env, *member);
+      js_val = type_caster<ValT>::to_js(env, *std::forward<decltype(member)>(member));
     } else {
-      js_val = type_caster<ValT>::to_js(env, member);
+      js_val = type_caster<ValT>::to_js(env, std::forward<decltype(member)>(member));
     }
     define_own_property(env, obj, Field::name, js_val);
   }
@@ -3346,12 +3363,12 @@ struct type_caster<T, std::enable_if_t<anybind::struct_traits<T>::is_specialized
     return out;
   }
 
-  template <size_t... I>
-  static napi_value to_js_impl(napi_env env, const T& value,
-                               [[maybe_unused]] const fields_t& fields, std::index_sequence<I...>) {
+  template <typename Value, size_t... I>
+  static napi_value to_js_impl(napi_env env, Value&& value, [[maybe_unused]] const fields_t& fields,
+                               std::index_sequence<I...>) {
     napi_value obj = nullptr;
     check(env, napi_create_object(env, &obj));
-    (write_field(env, obj, value, std::get<I>(fields)), ...);
+    (write_field(env, obj, std::forward<Value>(value), std::get<I>(fields)), ...);
     return obj;
   }
 
@@ -3362,9 +3379,11 @@ struct type_caster<T, std::enable_if_t<anybind::struct_traits<T>::is_specialized
                         std::make_index_sequence<std::tuple_size_v<fields_t>>{});
   }
 
-  static napi_value to_js(napi_env env, const T& value) {
+  template <typename Value>
+  static napi_value to_js(napi_env env, Value&& value) {
     constexpr auto fields = traits_t::fields();
-    return to_js_impl(env, value, fields, std::make_index_sequence<std::tuple_size_v<fields_t>>{});
+    return to_js_impl(env, std::forward<Value>(value), fields,
+                      std::make_index_sequence<std::tuple_size_v<fields_t>>{});
   }
 };
 

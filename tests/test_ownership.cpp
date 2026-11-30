@@ -1,8 +1,14 @@
 #include <anybind/anybind.h>
 
+#include <array>
 #include <atomic>
+#include <map>
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace {
 
@@ -55,7 +61,14 @@ struct Unique {
   int value;
 };
 std::atomic<int> Unique::alive{0};
+struct Batch {
+  std::map<std::string, std::vector<std::array<std::variant<int, std::unique_ptr<Unique>>, 1>>>
+      items;
+  std::optional<std::unique_ptr<Unique>> last;
+};
 }  // namespace
+
+ANYBIND_STRUCT(Batch, items, last);
 
 ANYBIND_MODULE(test_ownership, m) {
   using namespace anybind::literals;
@@ -78,6 +91,12 @@ ANYBIND_MODULE(test_ownership, m) {
   m.def("allocate", [](int n) -> Unique* { return n ? new Unique(n) : nullptr; }, "n"_a);
   m.def("adopt", [](int n) { return new Unique(n); }, policy::take_ownership, "n"_a);
   m.def("unique", [](bool present) { return present ? std::make_unique<Unique>(3) : nullptr; });
+  m.def("batch", [] {
+    Batch batch;
+    batch.items["group"].push_back({std::make_unique<Unique>(8)});
+    batch.last = std::make_unique<Unique>(9);
+    return batch;
+  });
   m.def("custom", [] { return std::unique_ptr<Item, Cleanup>(new Item(9)); });
   m.def("borrow", [](Item& i) -> Item& { return i; }, policy::reference);
   m.def("copy", [](Item* i) { return i; }, policy::copy);

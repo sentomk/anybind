@@ -178,7 +178,9 @@ this as `class_<T, std::unique_ptr<T>>` or select `class_<T, std::shared_ptr<T>>
 to allow C++ to retain a shared owner after a JS call. A `std::shared_ptr<T>`
 parameter accepts a shared-held wrapper or `null`. Borrowed and unique-held
 wrappers can be passed to C++ by pointer or reference. Unique ownership
-transfers from C++ to JS through an rvalue `unique_ptr`. Raw pointers passed to JS callbacks are borrowed.
+transfers from C++ to JS through an rvalue `unique_ptr`. This also works for
+elements of returned containers. Raw pointer elements and raw pointers passed
+to JS callbacks are borrowed; use smart pointers to convey ownership there.
 
 ## Enums
 

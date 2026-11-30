@@ -1672,6 +1672,9 @@ export function registerTests(test) {
     assert.equal(o.adopt(5).get(), 5);
     assert.equal(o.unique(false), null);
     assert.equal(o.unique(true).get(), 3);
+    const batch = o.batch();
+    assert.equal(batch.items.group[0][0].get(), 8);
+    assert.equal(batch.last.get(), 9);
 
     const p = new o.Parent();
     const child = p.child();
