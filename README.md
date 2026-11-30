@@ -151,6 +151,11 @@ export declare const Color: {
 export type Color = 0 | 1;
 ```
 
+Bound functions can take and return the enum type. A C++ signature such as
+`Color echo(Color color)` becomes `echo(color: Color): Color`. Both directions
+accept only registered numeric values. Invalid arguments and returns raise a
+JavaScript `TypeError`.
+
 ## Design goals
 
 - **Any runtime.** Uses only the ABI-stable Node-API C interface. No V8 internals, no

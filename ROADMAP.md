@@ -107,7 +107,7 @@ with this?_ It ships only once every release criterion below is met.
    - [x] Export enum values as a constant object with read-only numeric members and a
          TypeScript union of their literal values. The declarations support `isolatedModules`
          and `--erasableSyntaxOnly`.
-   - [ ] Convert registered enums in function parameters and return values, preserving
+   - [x] Convert registered enums in function parameters and return values, preserving
          their names in TypeScript signatures.
    - [ ] Single inheritance with TypeScript `extends`.
    - [ ] Ownership policies (take ownership, reference, reference-internal,

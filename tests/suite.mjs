@@ -1384,7 +1384,7 @@ export function registerTests(test) {
     assert.ok(
       dts.includes("export class Later {\n  constructor(other?: Later);\n}\n"),
     );
-    assert.doesNotMatch(dts, /class not registered/);
+    assert.doesNotMatch(dts, /type not registered/);
     // No unresolved class placeholder (U+0001) is left in the declarations.
     assert.ok(!dts.includes("\u0001"));
     // Overload errors name the class as well.
@@ -1398,7 +1398,7 @@ export function registerTests(test) {
     );
   });
 
-  test("marks classes that are used but never bound", () => {
+  test("marks types that are used but never bound", () => {
     const addon = require(
       fileURLToPath(
         new URL("../build/tests/test_stubgen_unbound.node", import.meta.url),
@@ -1407,7 +1407,7 @@ export function registerTests(test) {
     assert.equal(addon.ping(), 1);
     assert.ok(
       addon.__anybind_dts__.includes(
-        "export function haunt(ghost: unknown /* anybind: class not registered */): unknown /* anybind: class not registered */;",
+        "export function haunt(ghost: unknown /* anybind: type not registered */): unknown /* anybind: type not registered */;",
       ),
     );
     const exe = fileURLToPath(
@@ -1420,9 +1420,11 @@ export function registerTests(test) {
     assert.equal(r.status, 1);
     assert.match(
       r.stderr,
-      /use a C\+\+ class that is not bound with anybind::class_<T>/,
+      /use a C\+\+ type that is not bound with anybind::class_<T> or anybind::enum_<E>/,
     );
     assert.match(r.stderr, /\n {2}export function haunt\(ghost: unknown/);
+    assert.match(r.stderr, /export function missing\(\): unknown/);
+    assert.throws(() => addon.missing(), /enum is not registered/);
   });
 
   test("exports read-only enum members and their numeric literal union", () => {
@@ -1472,6 +1474,27 @@ export function registerTests(test) {
       ),
     );
     assert.ok(e.__anybind_dts__.includes("export type Empty = never;"));
+  });
+
+  test("converts only registered enum values in both directions", () => {
+    const e = require(
+      fileURLToPath(new URL("../build/tests/test_enums.node", import.meta.url)),
+    );
+    assert.equal(e.echoColor(e.Color.Red), -1);
+    assert.equal(e.echoColor(e.Color["also-green"]), 2);
+    assert.equal(e.echoLimit(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+    assert.equal(e.echoFlag(0), 0);
+    assert.equal(e.echoFlag(1), 1);
+    for (const value of [0, -1.5, NaN, Infinity, "2", 2n]) {
+      assert.throws(() => e.echoColor(value), TypeError);
+    }
+    assert.throws(() => e.echoFlag(2), TypeError);
+    assert.throws(() => e.echoLimit(2 ** 53), TypeError);
+    assert.throws(() => e.unlistedColor(), TypeError);
+    assert.throws(() => e.invalidLimit(), TypeError);
+    assert.equal(e.pick(2), true);
+    assert.equal(e.pick(7), false);
+    assert.match(e.__anybind_dts__, /echoColor\(color: Color\): Color;/);
   });
 
   test("generates the same .d.ts at build time as at run time", () => {

@@ -1292,6 +1292,8 @@ struct type_info {
   std::string name;
   napi_type_tag tag{0, 0};
   napi_ref export_ref = nullptr;
+  // Every registered enum value is exactly representable as a JavaScript number.
+  std::unordered_set<double> enum_values;
   // JS can retain an accessor function after its property is deleted.
   std::vector<std::shared_ptr<void>> accessors;
 };
@@ -1483,11 +1485,34 @@ class type_registry {
   std::vector<std::pair<const void*, std::unique_ptr<void, void (*)(void*)>>> user_data_;
 };
 
-/*
- * Written in place of a class that is used in a signature but never bound with
- * `class_<T>`. The stub generator fails on it; at run time it is only a type.
- */
-constexpr std::string_view unregistered_class_ts = "unknown /* anybind: class not registered */";
+template <typename E>
+struct type_caster<E, std::enable_if_t<std::is_enum_v<E>>> {
+  using ts = anybind::ts::bound<E>;
+  static constexpr uint32_t js_kinds = js_kind::number;
+
+  static void require_member(napi_env env, double number) {
+    const auto* registry = type_registry::try_get(env);
+    const auto* info = registry ? registry->find<E>() : nullptr;
+    if (!info) throw std::runtime_error("anybind: enum is not registered in this environment");
+    if (!info->enum_values.count(number))
+      throw type_error("expected a registered value of enum " + info->name);
+  }
+
+  static E from_js(napi_env env, napi_value value) {
+    double number = type_caster<double>::from_js(env, value);
+    require_member(env, number);
+    return static_cast<E>(number);
+  }
+
+  static napi_value to_js(napi_env env, E value) {
+    double number = static_cast<double>(value);
+    require_member(env, number);
+    return type_caster<double>::to_js(env, number);
+  }
+};
+
+/* Stub generation fails if a signature still contains an unresolved type name. */
+constexpr std::string_view unregistered_type_ts = "unknown /* anybind: type not registered */";
 
 /* Replaces bound class placeholders with the names registered in `reg`. */
 inline std::string resolve_bound_placeholders(std::string_view text, const type_registry* reg,
@@ -3206,13 +3231,16 @@ class module_ {
     napi_value object = nullptr;
     detail::check(env_, napi_get_reference_value(env_, entry.type->export_ref, &object));
     members.push_back({name, value});
+    bool inserted = false;
     try {
+      inserted = entry.type->enum_values.insert(static_cast<double>(value)).second;
       auto declarations = render_dts();
       napi_property_descriptor desc{name,    nullptr,  nullptr,         nullptr,
                                     nullptr, js_value, napi_enumerable, nullptr};
       detail::check(env_, napi_define_properties(env_, object, 1, &desc));
       dts_.swap(declarations);
     } catch (...) {
+      if (inserted) entry.type->enum_values.erase(static_cast<double>(value));
       members.pop_back();
       throw;
     }
@@ -3405,7 +3433,7 @@ class module_ {
     }
     // Resolve class names now, so classes registered after a signature that uses
     // them (or after their own constructors) still get their names.
-    return detail::resolve_bound_placeholders(out, registry_, detail::unregistered_class_ts);
+    return detail::resolve_bound_placeholders(out, registry_, detail::unregistered_type_ts);
   }
 
   napi_env env_;

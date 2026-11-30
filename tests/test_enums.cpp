@@ -24,6 +24,14 @@ void expect_rejected(F attempt) {
 }  // namespace
 
 ANYBIND_MODULE(test_enums, m) {
+  using namespace anybind::literals;
+  m.def("echoColor", [](Color color) { return color; }, "color"_a);
+  m.def("echoLimit", [](Limit limit) { return limit; }, "limit"_a);
+  m.def("echoFlag", [](Flag flag) { return flag; }, "flag"_a);
+  m.def("unlistedColor", [] { return static_cast<Color>(0); });
+  m.def("invalidLimit", [] { return TooLarge; });
+  m.def("pick", [](Color) { return true; });
+  m.def("pick", [](int) { return false; });
   anybind::enum_<Color> color(m, "Color");
   color.value("Red", Color::Red).value("Green", Color::Green);
   expect_rejected<std::invalid_argument>([&] { color.value("Red", Color::Green); });

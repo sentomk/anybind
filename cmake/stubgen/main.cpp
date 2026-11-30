@@ -45,12 +45,12 @@ int main(int argc, char** argv) {
   }
   anybind_stubgen::destroy_env(env);
 
-  // Written by anybind for a class used in a signature but never bound with class_<T>.
-  const std::string unregistered = "/* anybind: class not registered */";
+  // Written by anybind for a type used in a signature without a binding.
+  const std::string unregistered = "/* anybind: type not registered */";
   if (dts.find(unregistered) != std::string::npos) {
     fprintf(stderr,
-            "anybind-stubgen: these declarations use a C++ class that is not bound with "
-            "anybind::class_<T>:\n");
+            "anybind-stubgen: these declarations use a C++ type that is not bound with "
+            "anybind::class_<T> or anybind::enum_<E>:\n");
     size_t start = 0;
     while (start < dts.size()) {
       size_t end = dts.find('\n', start);
