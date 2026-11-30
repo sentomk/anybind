@@ -1191,7 +1191,9 @@ export function registerTests(test) {
     assert.equal(first.pick(1), "int");
     assert.equal(first.pick(1.5), "double");
     assert.equal(first.pick(new Later()), "Later");
-    assert.equal(typeof first["echo-later"](new Later()), "object");
+    // Returning a class by value creates a new instance of it.
+    const later = first["echo-later"](new Later());
+    assert.ok(later instanceof Later);
     assert.throws(() => first.pick(-1), {
       name: "TypeError",
       message: "negative counter argument",
@@ -1558,6 +1560,99 @@ export function registerTests(test) {
       e.__anybind_dts__,
       /export function combine\(a: Perm, b: Perm\): Perm;/,
     );
+  });
+
+  test("passes bound class instances to and from functions", () => {
+    const c = require(
+      fileURLToPath(
+        new URL("../build/tests/test_classes.node", import.meta.url),
+      ),
+    );
+    const a = new c.Vec2(1, 2);
+    const b = new c.Vec2(3, 4);
+
+    // Returned by value: a new instance with working methods and properties.
+    const sum = c.addVec(a, b);
+    assert.ok(sum instanceof c.Vec2);
+    assert.deepEqual([sum.x, sum.y], [4, 6]);
+    assert.equal(sum.dot(a), 16);
+    const scaled = a.scaled(10);
+    assert.ok(scaled instanceof c.Vec2);
+    assert.equal(scaled.x, 10);
+
+    // References bind to the wrapped instance; by-value parameters get a copy.
+    c.scaleInPlace(a, 2);
+    assert.deepEqual([a.x, a.y], [2, 4]);
+    assert.equal(c.zeroCopy(a), 0);
+    assert.equal(a.x, 2);
+    assert.equal(c.same(a, a), true);
+    assert.equal(c.same(a, b), false);
+
+    // Pointers accept null; references and values do not.
+    assert.equal(c.xOrMinus(a), 2);
+    assert.equal(c.xOrMinus(null), -1);
+    assert.throws(() => c.xOrMinus(undefined), {
+      name: "TypeError",
+      message: /argument 1 \(v\): expected Vec2 or null/,
+    });
+
+    // A returned reference is copied: identity is not preserved yet.
+    const copy = c.identityRef(a);
+    assert.ok(copy instanceof c.Vec2);
+    assert.notEqual(copy, a);
+    assert.equal(copy.x, a.x);
+
+    // Containers, optionals and native defaults.
+    assert.equal(c.sumX([a, b, sum]), 9);
+    const row = c.row(2);
+    assert.equal(row.length, 2);
+    assert.ok(row.every((v) => v instanceof c.Vec2 && v.y === 2));
+    assert.ok(c.maybeVec(true) instanceof c.Vec2);
+    assert.equal(c.maybeVec(false), undefined);
+    assert.equal(c.originX(), 7);
+    assert.equal(c.originX(undefined), 7);
+    assert.equal(c.originX(b), 3);
+
+    // Only instances of the right class convert.
+    for (const bad of [{ x: 1, y: 2 }, Object.create(c.Vec2.prototype), 1]) {
+      assert.throws(() => c.addVec(bad, b), {
+        name: "TypeError",
+        message: /argument 1 \(a\): expected Vec2/,
+      });
+    }
+    assert.throws(() => c.sumX([a, new c.Sample(1)]), {
+      name: "TypeError",
+      message: /argument 1 \(vs\): element 1: expected Vec2/,
+    });
+    // Overloads choose by class.
+    assert.equal(c.describe(a), "Vec2");
+    assert.equal(c.describe(new c.Sample(1)), "Sample");
+
+    // Non-copyable classes: by reference, and moved when returned by value.
+    const counter = new c.Counter();
+    assert.equal(c.counterById(counter), counter.serial);
+    const before = c.tokensAlive();
+    const token = c.makeToken(42);
+    assert.ok(token instanceof c.Token);
+    assert.equal(c.tokenValue(token), 42);
+    // The moved-from temporary is gone; only the wrapped instance remains.
+    assert.equal(c.tokensAlive(), before + 1);
+
+    const dts = c.__anybind_dts__;
+    assert.ok(
+      dts.includes("export function addVec(a: Vec2, b: Vec2): Vec2;\n"),
+    );
+    assert.ok(
+      dts.includes("export function xOrMinus(v: Vec2 | null): number;\n"),
+    );
+    assert.ok(dts.includes("export function sumX(vs: Vec2[]): number;\n"));
+    assert.ok(
+      dts.includes(
+        "export function maybeVec(make: boolean): Vec2 | undefined;\n",
+      ),
+    );
+    assert.ok(dts.includes("export function originX(v?: Vec2): number;\n"));
+    assert.ok(dts.includes("  dot(other: Vec2): number;\n"));
   });
 
   test("generates the same .d.ts at build time as at run time", () => {

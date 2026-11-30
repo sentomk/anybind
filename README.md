@@ -127,6 +127,21 @@ Calls are positional. Names appear in diagnostics and in the generated declarati
 Argument conversion, default values and overload selection follow the same rules
 as `m.def()`. To expose a zero-argument overload as well, add `.def(anybind::init<>{})`.
 
+### Passing instances
+
+Once a class is bound, functions, methods and constructors can take and return
+it. Parameters accept only instances of that class (including JS subclasses):
+
+| C++ parameter    | JavaScript argument   | Behaviour                             |
+| ---------------- | --------------------- | ------------------------------------- |
+| `T&`, `const T&` | an instance           | refers to the wrapped object, no copy |
+| `T`              | an instance           | a copy                                |
+| `T*`, `const T*` | an instance or `null` | `null` becomes `nullptr`              |
+
+Returning `T` by value moves it into a new JS instance; returning a reference
+copies it. Returning a raw pointer does not compile yet: it needs an ownership
+policy (planned). The same C++ object returned twice is two JS objects for now.
+
 ## Enums
 
 Use `enum_<E>` to export the named values of a C++ enum:

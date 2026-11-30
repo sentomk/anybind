@@ -17,6 +17,12 @@ const cases = [
     "value::as<std::string_view>()",
     /must not be or contain std::string_view/,
   ],
+  [7, "returning a raw pointer to a bound class", /needs an ownership policy/],
+  [
+    8,
+    "an rvalue-reference parameter of a bound class",
+    /cannot be an rvalue reference/,
+  ],
 ];
 
 function build(id) {

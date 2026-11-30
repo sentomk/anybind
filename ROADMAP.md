@@ -109,6 +109,9 @@ with this?_ It ships only once every release criterion below is met.
          and `--erasableSyntaxOnly`.
    - [x] Convert registered enums in function parameters and return values, preserving
          their names in TypeScript signatures.
+   - [x] Instances of bound classes as parameters (`T&`, `const T&`, `T` as a copy, `T*`
+         accepting `null`) and return values (moved or copied into a new JS instance),
+         including inside containers and optionals, with TypeScript declarations.
    - [ ] Single inheritance with TypeScript `extends`.
    - [ ] Ownership policies (take ownership, reference, reference-internal,
          `std::shared_ptr`). The default follows pybind11/nanobind's "automatic": a

@@ -3,9 +3,11 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -71,26 +73,30 @@ struct Wide {
   int value() const { return ninth; }
 };
 
-}  // namespace
-
-namespace anybind::detail {
-
-/* Stands in for the class caster (not implemented yet) to put the class in signatures. */
-template <>
-struct type_caster<Later> {
-  using ts = anybind::ts::bound<Later>;
-  static Later from_js(napi_env env, napi_value value) {
-    expect_type(env, value, napi_object, "Later");
-    return {};
-  }
-  static napi_value to_js(napi_env env, const Later&) {
-    napi_value object = nullptr;
-    check(env, napi_create_object(env, &object));
-    return object;
-  }
+/* Passed between functions and methods by reference, pointer and value. */
+struct Vec2 {
+  double x = 0;
+  double y = 0;
+  Vec2(double x_, double y_) : x(x_), y(y_) {}
+  double dot(const Vec2& other) const { return x * other.x + y * other.y; }
+  Vec2 scaled(double k) const { return {x * k, y * k}; }
+  double get_x() const { return x; }
+  double get_y() const { return y; }
 };
 
-}  // namespace anybind::detail
+/* Move-only: returned by value without a copy. */
+std::atomic<int> tokens_alive{0};
+
+struct Token {
+  std::unique_ptr<int> value;
+  explicit Token(int v) : value(std::make_unique<int>(v)) { ++tokens_alive; }
+  Token(Token&& other) noexcept : value(std::move(other.value)) { ++tokens_alive; }
+  Token(const Token&) = delete;
+  Token& operator=(const Token&) = delete;
+  ~Token() { --tokens_alive; }
+};
+
+}  // namespace
 
 ANYBIND_MODULE(test_classes, m) {
   using namespace anybind::literals;
@@ -208,6 +214,48 @@ ANYBIND_MODULE(test_classes, m) {
            "later"_a);
   m.def("pick", [](const Later&) { return 1; }, "later"_a);
   m.def("pick", [](const std::string&) { return 2; }, "text"_a);
+  // Instances of bound classes as parameters and return values.
+  anybind::class_<Vec2>(m, "Vec2", anybind::init<double, double>{}, "x"_a, "y"_a)
+      .def("dot", &Vec2::dot, "other"_a)
+      .def("scaled", &Vec2::scaled, "k"_a)
+      .def_property_readonly("x", &Vec2::get_x)
+      .def_property_readonly("y", &Vec2::get_y);
+  m.def(
+      "addVec", [](const Vec2& a, const Vec2& b) { return Vec2(a.x + b.x, a.y + b.y); }, "a"_a,
+      "b"_a);
+  m.def("scaleInPlace", [](Vec2& v, double k) { v.x *= k, v.y *= k; }, "v"_a, "k"_a);
+  m.def(
+      "zeroCopy",
+      [](Vec2 v) {
+        v.x = 0;
+        return v.x;
+      },
+      "v"_a);
+  m.def("xOrMinus", [](const Vec2* v) { return v ? v->x : -1.0; }, "v"_a);
+  m.def("same", [](const Vec2& a, const Vec2* b) { return &a == b; }, "a"_a, "b"_a);
+  m.def("identityRef", [](Vec2& v) -> Vec2& { return v; }, "v"_a);
+  m.def(
+      "sumX",
+      [](const std::vector<Vec2>& vs) {
+        double total = 0;
+        for (const auto& v : vs) total += v.x;
+        return total;
+      },
+      "vs"_a);
+  m.def("row", [](int n) { return std::vector<Vec2>(static_cast<size_t>(n), Vec2(1, 2)); }, "n"_a);
+  m.def(
+      "maybeVec", [](bool make) { return make ? std::optional<Vec2>(Vec2(3, 4)) : std::nullopt; },
+      "make"_a);
+  m.def("originX", [](const Vec2& v) { return v.x; }, "v"_a = Vec2(7, 0));
+  m.def("describe", [](const Vec2&) { return std::string("Vec2"); }, "v"_a);
+  m.def("describe", [](const Sample&) { return std::string("Sample"); }, "s"_a);
+  // Non-copyable classes work by reference, and move when returned by value.
+  m.def("counterById", [](const Counter& c) { return c.id; }, "counter"_a);
+  anybind::class_<Token>(m, "Token", anybind::init<int>{}, "value"_a);
+  m.def("makeToken", [](int v) { return Token(v); }, "value"_a);
+  m.def("tokenValue", [](const Token& t) { return *t.value; }, "token"_a);
+  m.def("tokensAlive", [] { return tokens_alive.load(); });
+
   // The last registration must resolve both earlier signatures and its own constructor.
   anybind::class_<Later>(m, "Later", anybind::init<const Later&>{}, "other"_a = Later{});
 }

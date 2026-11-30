@@ -25,9 +25,9 @@ foreach(addon test_bad_default test_stubgen_unsupported test_stubgen_unbound)
 endforeach()
 
 # Code that must be rejected at compile time. Excluded from the default build:
-# tests/compile_fail.test.mjs builds each target and expects cases 1..6 to fail
+# tests/compile_fail.test.mjs builds each target and expects cases 1..8 to fail
 # and case 0 (the same bindings with owning types) to succeed.
-foreach(case RANGE 0 6)
+foreach(case RANGE 0 8)
   anybind_add_module(compile_fail_${case} compile_fail.cpp)
   set_target_properties(compile_fail_${case} PROPERTIES
     EXCLUDE_FROM_ALL ON
