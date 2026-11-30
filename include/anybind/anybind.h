@@ -194,6 +194,23 @@ struct flags_t {
 };
 inline constexpr flags_t flags{};
 
+/** Selects how a returned bound-class object is owned by JavaScript. */
+struct return_value_policy {
+  struct tag {};
+  struct automatic_t : tag {};
+  struct take_ownership_t : tag {};
+  struct reference_t : tag {};
+  struct reference_internal_t : tag {};
+  struct copy_t : tag {};
+  struct move_t : tag {};
+  static constexpr automatic_t automatic{};
+  static constexpr take_ownership_t take_ownership{};
+  static constexpr reference_t reference{};
+  static constexpr reference_internal_t reference_internal{};
+  static constexpr copy_t copy{};
+  static constexpr move_t move{};
+};
+
 class module_;
 
 namespace detail {
@@ -297,10 +314,16 @@ inline constexpr bool is_bound_class_v = is_bound_class<T>::value;
  */
 template <typename T>
 struct instance_ref {
-  T* ptr = nullptr;
+  const T* ptr = nullptr;
   std::shared_ptr<T> owned;
+  bool read_only = false;
 
-  operator T&() const noexcept { return *ptr; }
+  operator const T&() const noexcept { return *ptr; }
+
+  T& mutable_value() const {
+    if (read_only) throw type_error("anybind: expected a mutable instance");
+    return *const_cast<T*>(ptr);
+  }
 };
 
 template <typename T, typename = void>
@@ -502,7 +525,7 @@ struct caster_storage<
     r.ptr = r.owned.get();
     return r;
   }
-  static T& unwrap(const type& v) noexcept { return *v.ptr; }
+  static const T& unwrap(const type& v) noexcept { return *v.ptr; }
 };
 
 template <>
@@ -1393,10 +1416,49 @@ struct type_caster<std::variant<Ts...>> {
 
 /* === Per-environment type registry === */
 
+/* The JS wrapper always owns this record. Its native pointee may be borrowed. */
+struct wrapped_instance {
+  template <typename T>
+  explicit wrapped_instance(T* p) : pointer(p), read_only(std::is_const_v<T>) {}
+  virtual ~wrapped_instance() = default;
+  virtual std::shared_ptr<const void> shared_owner() const { return {}; }
+
+  template <typename T>
+  T* get() const {
+    if (!std::is_const_v<T> && read_only) throw type_error("anybind: expected a mutable instance");
+    return static_cast<T*>(const_cast<void*>(pointer));
+  }
+
+  const void* pointer;
+  bool read_only;
+};
+
+template <typename Holder>
+struct held_instance final : wrapped_instance {
+  explicit held_instance(Holder value) : wrapped_instance(value.get()), holder(std::move(value)) {}
+  std::shared_ptr<const void> shared_owner() const override {
+    if constexpr (std::is_same_v<Holder, std::shared_ptr<typename Holder::element_type>>) {
+      return holder;
+    } else {
+      return {};
+    }
+  }
+  Holder holder;
+};
+
+template <typename T, typename D>
+std::unique_ptr<wrapped_instance> own_instance(std::unique_ptr<T, D> value, bool shared) {
+  if (shared)
+    return std::make_unique<held_instance<std::shared_ptr<T>>>(
+        std::shared_ptr<T>(std::move(value)));
+  return std::make_unique<held_instance<std::unique_ptr<T, D>>>(std::move(value));
+}
+
 struct type_info {
   const void* id = nullptr;
   std::string name;
   std::string ts_alias;
+  bool shared_holder = false;
   napi_type_tag tag{0, 0};
   napi_ref export_ref = nullptr;
   // Every registered enum value is exactly representable as a JavaScript number.
@@ -1520,11 +1582,11 @@ class type_registry {
 
   /* A native instance waiting to be adopted by the next class construction. */
   struct pending_instance {
-    void* native = nullptr;
-    napi_finalize finalize = nullptr;
-    const napi_type_tag* tag = nullptr;
+    napi_value token;
+    const napi_type_tag& tag;
+    std::unique_ptr<wrapped_instance>& instance;
   };
-  pending_instance pending;
+  pending_instance* pending = nullptr;
 
  private:
   static uint64_t next_env_salt() {
@@ -1706,17 +1768,20 @@ struct function_traits<R (*)(A...)> {
   template <size_t I>
   using arg_type = std::tuple_element_t<I, std::tuple<A...>>;
   static constexpr size_t arity = sizeof...(A);
+  static constexpr bool const_method = false;
 };
 template <typename R, typename... A>
 struct function_traits<R (*)(A...) noexcept> : function_traits<R (*)(A...)> {};
 template <typename C, typename R, typename... A>
 struct function_traits<R (C::*)(A...)> : function_traits<R (*)(A...)> {};
 template <typename C, typename R, typename... A>
-struct function_traits<R (C::*)(A...) const> : function_traits<R (*)(A...)> {};
+struct function_traits<R (C::*)(A...) const> : function_traits<R (*)(A...)> {
+  static constexpr bool const_method = true;
+};
 template <typename C, typename R, typename... A>
 struct function_traits<R (C::*)(A...) noexcept> : function_traits<R (*)(A...)> {};
 template <typename C, typename R, typename... A>
-struct function_traits<R (C::*)(A...) const noexcept> : function_traits<R (*)(A...)> {};
+struct function_traits<R (C::*)(A...) const noexcept> : function_traits<R (C::*)(A...) const> {};
 
 /* === Argument specs === */
 
@@ -1792,6 +1857,8 @@ bool arithmetic_value_fits(V v) {
 
 template <typename T, typename V>
 void check_default_value([[maybe_unused]] const char* name, [[maybe_unused]] const V& value) {
+  static_assert(std::is_copy_constructible_v<storage_t<T>>,
+                "anybind::arg: stored defaults must be copyable for repeated calls");
   if constexpr (std::is_arithmetic_v<T> && std::is_arithmetic_v<V>) {
     if (!arithmetic_value_fits<T>(value)) {
       throw std::invalid_argument(std::string("anybind::arg(\"") + (name ? name : "") +
@@ -1887,19 +1954,39 @@ napi_value guard(napi_env env, Fn&& fn) noexcept {
   return nullptr;
 }
 
+template <typename A>
+inline constexpr bool mutable_class_reference_v =
+    std::is_lvalue_reference_v<A> && !std::is_const_v<std::remove_reference_t<A>> &&
+    is_bound_class_v<intrinsic_t<A>>;
+
+/* Handle and callback conversions return the requested C++ type directly. */
 template <typename T>
-storage_t<T> load_arg(napi_env env, napi_value* argv, size_t argc, size_t index,
-                      const arg_slot<storage_t<T>>& slot) {
+T cast_from_js(napi_env env, napi_value value) {
+  if constexpr (mutable_class_reference_v<T>) {
+    return type_caster<intrinsic_t<T>>::from_js(env, value).mutable_value();
+  } else {
+    return type_caster<intrinsic_t<T>>::from_js(env, value);
+  }
+}
+
+template <typename A>
+storage_t<A> load_arg(napi_env env, napi_value* argv, size_t argc, size_t index,
+                      const arg_slot<storage_t<A>>& slot) {
+  using T = intrinsic_t<A>;
   try {
-    if (slot.default_value) {
-      napi_valuetype actual = napi_undefined;
-      if (index < argc) check(env, napi_typeof(env, argv[index], &actual));
-      if (actual == napi_undefined) {
-        validate_native_default<T>(env, *slot.default_value);
-        return *slot.default_value;
+    if constexpr (std::is_copy_constructible_v<storage_t<T>>) {
+      if (slot.default_value) {
+        napi_valuetype actual = napi_undefined;
+        if (index < argc) check(env, napi_typeof(env, argv[index], &actual));
+        if (actual == napi_undefined) {
+          validate_native_default<T>(env, *slot.default_value);
+          return *slot.default_value;
+        }
       }
     }
-    return type_caster<T>::from_js(env, argv[index]);
+    auto converted = type_caster<T>::from_js(env, argv[index]);
+    if constexpr (mutable_class_reference_v<A>) (void)converted.mutable_value();
+    return converted;
   } catch (const type_error& e) {
     std::string prefix = "argument " + std::to_string(index + 1);
     if (!slot.name.empty()) prefix += " (" + slot.name + ")";
@@ -1920,7 +2007,9 @@ decltype(auto) forward_arg(S& stored) {
   static_assert(!(std::is_rvalue_reference_v<A> && is_bound_class_v<T>),
                 "anybind: a bound class parameter cannot be an rvalue reference, since JS keeps "
                 "owning the instance; take it by value (a copy) or by reference");
-  if constexpr (std::is_lvalue_reference_v<A> || !std::is_same_v<S, T>) {
+  if constexpr (mutable_class_reference_v<A>) {
+    return stored.mutable_value();
+  } else if constexpr (std::is_lvalue_reference_v<A> || !std::is_same_v<S, T>) {
     return caster_storage<T>::unwrap(stored);
   } else {
     return std::move(stored);
@@ -1977,17 +2066,15 @@ std::tuple<storage_t<A>...> load_args([[maybe_unused]] napi_env env,
                                       [[maybe_unused]] size_t argc,
                                       [[maybe_unused]] const SlotsTuple& slots, type_list<A...>,
                                       std::index_sequence<I...>) {
-  return std::tuple<storage_t<A>...>{
-      load_arg<intrinsic_t<A>>(env, argv, argc, I, std::get<I>(slots))...};
+  return std::tuple<storage_t<A>...>{load_arg<A>(env, argv, argc, I, std::get<I>(slots))...};
 }
 
-/* Only unwrap a receiver tagged for the bound class in this environment. */
 /*
  * The native instance `value` wraps, if it is tagged for the class `class_id` in
  * this environment; otherwise throws the TypeError `before` + class name + `after`.
  */
-inline void* unwrap_tagged(napi_env env, napi_value value, const void* class_id,
-                           std::string_view before, std::string_view after) {
+inline wrapped_instance& unwrap_tagged(napi_env env, napi_value value, const void* class_id,
+                                       std::string_view before, std::string_view after) {
   const auto* reg = type_registry::try_get(env);
   const auto* info = reg ? reg->find(class_id) : nullptr;
   if (!info) {
@@ -2002,48 +2089,70 @@ inline void* unwrap_tagged(napi_env env, napi_value value, const void* class_id,
   void* native = nullptr;
   check(env, napi_unwrap(env, value, &native));
   if (!native) throw type_error("anybind: empty native instance");
-  return native;
+  return *static_cast<wrapped_instance*>(native);
 }
 
-/* Only unwrap a receiver tagged for the bound class in this environment. */
-inline void* unwrap_instance(napi_env env, napi_value self, const void* class_id) {
+inline wrapped_instance& unwrap_instance(napi_env env, napi_value self, const void* class_id) {
   return unwrap_tagged(env, self, class_id, "anybind: expected an instance of ", " as this");
 }
 
-/* Deletes a native instance owned by a JS wrapper (`napi_wrap` finalizer). */
-template <typename T>
-void delete_native(napi_env, void* data, void*) noexcept {
-  delete static_cast<T*>(data);
+inline void attach_instance(napi_env env, napi_value self, const napi_type_tag& tag,
+                            std::unique_ptr<wrapped_instance>& instance) {
+  check(env, napi_type_tag_object(env, self, &tag));
+  check(env, napi_wrap(
+                 env, self, instance.get(),
+                 [](napi_env, void* data, void*) { delete static_cast<wrapped_instance*>(data); },
+                 nullptr, nullptr));
+  instance.release();
 }
 
-/*
- * Wraps `instance` in a new JS instance of its bound class, without running the
- * class's JS-facing constructor overloads: `overload_set::construct` adopts the
- * instance handed over through the registry instead.
- */
 template <typename T>
-napi_value wrap_new_instance(napi_env env, std::unique_ptr<T> instance) {
-  auto* reg = type_registry::try_get(env);
-  const auto* info = reg ? reg->find<T>() : nullptr;
-  if (!info) {
+const type_info& bound_info(napi_env env) {
+  const auto& registry = type_registry::get(env);
+  const auto* info = registry.find<std::remove_const_t<T>>();
+  if (!info)
     throw std::runtime_error(
         "anybind: cannot return an instance of a C++ class that is not bound with "
         "anybind::class_<T> in this environment");
-  }
-  napi_value ctor = nullptr;
-  check(env, napi_get_reference_value(env, info->export_ref, &ctor));
-  reg->pending = {instance.get(), &delete_native<T>, &info->tag};
-  napi_value result = nullptr;
-  const napi_status status = napi_new_instance(env, ctor, 0, nullptr, &result);
-  if (reg->pending.native != nullptr) {
-    // Not adopted: the instance is still ours to free.
-    reg->pending = {};
-  } else {
-    // Adopted, and freed by the wrapper (or already by construct on failure).
-    instance.release();
-  }
+  return *info;
+}
+
+/* Only the constructor receiving this private token can adopt the native object. */
+inline napi_value wrap_instance(napi_env env, const type_info& info,
+                                std::unique_ptr<wrapped_instance> instance,
+                                napi_value parent = nullptr) {
+  auto& reg = type_registry::get(env);
+  napi_value ctor, token, result;
+  check(env, napi_get_reference_value(env, info.export_ref, &ctor));
+  check(env, napi_create_object(env, &token));
+  type_registry::pending_instance pending{token, info.tag, instance};
+  auto* previous = std::exchange(reg.pending, &pending);
+  const auto status = napi_new_instance(env, ctor, 1, &token, &result);
+  reg.pending = previous;
   check(env, status);
+  if (instance) throw std::runtime_error("anybind: constructor did not adopt the native instance");
+  if (parent) {
+    // A JS-to-JS edge keeps the parent alive and lets GC collect parent/child cycles.
+    napi_value key;
+    check(env, napi_create_symbol(env, nullptr, &key));
+    napi_property_descriptor desc{nullptr, key,    nullptr,      nullptr,
+                                  nullptr, parent, napi_default, nullptr};
+    check(env, napi_define_properties(env, result, 1, &desc));
+  }
   return result;
+}
+
+inline napi_value js_null(napi_env env) {
+  napi_value result;
+  check(env, napi_get_null(env, &result));
+  return result;
+}
+
+template <typename T, typename D>
+napi_value wrap_new_instance(napi_env env, std::unique_ptr<T, D> instance) {
+  if (!instance) return js_null(env);
+  const auto& info = bound_info<T>(env);
+  return wrap_instance(env, info, own_instance(std::move(instance), info.shared_holder));
 }
 
 template <typename T>
@@ -2055,23 +2164,24 @@ struct class_caster {
   static constexpr uint32_t js_kinds = js_kind::object;
 
   static instance_ref<T> from_js(napi_env env, napi_value value) {
-    instance_ref<T> r;
-    r.ptr = static_cast<T*>(unwrap_tagged(env, value, type_id<T>(), "expected ", ""));
-    return r;
+    const auto& wrapper = unwrap_tagged(env, value, type_id<T>(), "expected ", "");
+    return {wrapper.template get<const T>(), {}, wrapper.read_only};
   }
 
   /* A returned value is moved into a new JS instance. */
   static napi_value to_js(napi_env env, T&& value) {
-    static_assert(std::is_move_constructible_v<T>,
-                  "anybind: returning a bound class by value needs a move or copy constructor");
-    return wrap_new_instance(env, std::make_unique<T>(std::move(value)));
+    if constexpr (std::is_move_constructible_v<T>) {
+      return wrap_new_instance(env, std::make_unique<T>(std::move(value)));
+    } else {
+      return to_js(env, std::as_const(value));
+    }
   }
 
   /* A returned reference (or any other lvalue) is copied into a new JS instance. */
   static napi_value to_js(napi_env env, const T& value) {
     static_assert(std::is_copy_constructible_v<T>,
                   "anybind: returning a reference to a bound class copies it, which needs a copy "
-                  "constructor; return by value instead");
+                  "constructor; use an explicit borrowing policy for a stable lvalue");
     return wrap_new_instance(env, std::make_unique<T>(value));
   }
 };
@@ -2088,21 +2198,56 @@ struct type_caster<
     napi_valuetype kind;
     check(env, napi_typeof(env, value, &kind));
     if (kind == napi_null) return nullptr;
-    return static_cast<U*>(unwrap_tagged(env, value, type_id<U>(), "expected ", " or null"));
+    return unwrap_tagged(env, value, type_id<U>(), "expected ", " or null").template get<T>();
   }
 
-  template <typename P>
-  static napi_value to_js(napi_env, P) {
-    static_assert(sizeof(P) == 0,
-                  "anybind: returning a raw pointer to a bound class needs an ownership policy, "
-                  "which is not supported yet; return by value or by reference (copied)");
-    return nullptr;
+  // Outside a bound return (e.g. a callback argument), a pointer is a borrowed view.
+  static napi_value to_js(napi_env env, T* value) {
+    if (!value) return js_null(env);
+    return wrap_instance(env, bound_info<U>(env), std::make_unique<wrapped_instance>(value));
+  }
+};
+
+template <typename T>
+struct type_caster<std::shared_ptr<T>, std::enable_if_t<is_bound_class_v<std::remove_const_t<T>>>> {
+  using U = std::remove_const_t<T>;
+  using ts = typename type_caster<T*>::ts;
+  static constexpr uint32_t js_kinds = js_kind::object | js_kind::null;
+
+  static std::shared_ptr<T> from_js(napi_env env, napi_value value) {
+    napi_valuetype kind;
+    check(env, napi_typeof(env, value, &kind));
+    if (kind == napi_null) return {};
+    const auto& wrapper = unwrap_tagged(env, value, type_id<U>(), "expected ", " or null");
+    auto owner = wrapper.shared_owner();
+    if (!owner) throw type_error("anybind: expected a shared_ptr-held instance");
+    return std::shared_ptr<T>(owner, wrapper.template get<T>());
+  }
+
+  static napi_value to_js(napi_env env, std::shared_ptr<T> value) {
+    if (!value) return js_null(env);
+    return wrap_instance(env, bound_info<U>(env),
+                         std::make_unique<held_instance<std::shared_ptr<T>>>(std::move(value)));
+  }
+};
+
+template <typename T, typename D>
+struct type_caster<std::unique_ptr<T, D>,
+                   std::enable_if_t<is_bound_class_v<std::remove_const_t<T>>>> {
+  using ts = typename type_caster<T*>::ts;
+  static napi_value to_js(napi_env env, std::unique_ptr<T, D>&& value) {
+    return wrap_new_instance(env, std::move(value));
+  }
+  static std::unique_ptr<T, D> from_js(napi_env, napi_value) {
+    static_assert(
+        sizeof(T) == 0,
+        "anybind: a unique_ptr cannot be taken from a JS wrapper; use T& or shared_ptr<T>");
   }
 };
 
 struct call_receiver {
   napi_value self = nullptr;
-  void* native = nullptr;
+  wrapped_instance* native = nullptr;
 };
 
 /*
@@ -2114,17 +2259,59 @@ struct call_receiver {
 #pragma warning(push)
 #pragma warning(disable : 4702)
 #endif
-template <typename F, typename... A>
-napi_value invoke_to_js(napi_env env, F& fn, A&&... args) {
+template <typename Policy, typename R>
+napi_value convert_return(napi_env env, napi_value parent, R&& value) {
+  using P = return_value_policy;
+  using V = intrinsic_t<R>;
+  constexpr bool pointer = std::is_pointer_v<V>;
+  using Target = std::conditional_t<pointer, std::remove_pointer_t<V>, std::remove_reference_t<R>>;
+  using T = std::remove_cv_t<Target>;
+  constexpr bool bound = std::conjunction_v<std::is_class<T>, is_bound_class<T>>;
+  if constexpr (!bound || (!pointer && std::is_same_v<Policy, P::automatic_t>)) {
+    static_assert(std::is_same_v<Policy, P::automatic_t>,
+                  "anybind: return policies apply to bound class pointers and references");
+    return type_caster<V>::to_js(env, std::forward<R>(value));
+  } else {
+    auto* ptr = [&] {
+      if constexpr (pointer)
+        return value;
+      else
+        return std::addressof(value);
+    }();
+    if constexpr (pointer) {
+      if (!ptr) return js_null(env);
+    }
+    if constexpr (std::is_same_v<Policy, P::automatic_t> ||
+                  std::is_same_v<Policy, P::take_ownership_t>) {
+      static_assert(pointer, "anybind: take_ownership requires a pointer return");
+      return wrap_new_instance(env, std::unique_ptr<Target>(ptr));
+    } else if constexpr (std::is_same_v<Policy, P::copy_t>) {
+      return wrap_new_instance(env, std::make_unique<T>(*ptr));
+    } else if constexpr (std::is_same_v<Policy, P::move_t>) {
+      return wrap_new_instance(env, std::make_unique<T>(std::move(*ptr)));
+    } else {
+      static_assert(std::is_same_v<Policy, P::reference_t> ||
+                    std::is_same_v<Policy, P::reference_internal_t>);
+      static_assert(pointer || std::is_lvalue_reference_v<R>,
+                    "anybind: a borrowed return must be a pointer or lvalue reference");
+      return wrap_instance(env, bound_info<T>(env), std::make_unique<wrapped_instance>(ptr),
+                           std::is_same_v<Policy, P::reference_internal_t> ? parent : nullptr);
+    }
+  }
+}
+
+template <typename Policy, typename F, typename... A>
+napi_value invoke_to_js(napi_env env, napi_value parent, F& fn, A&&... args) {
   using return_type = std::invoke_result_t<F&, A...>;
   if constexpr (std::is_void_v<return_type>) {
+    static_assert(std::is_same_v<Policy, return_value_policy::automatic_t>,
+                  "anybind: a void function cannot have a return policy");
     std::invoke(fn, std::forward<A>(args)...);
     napi_value undefined;
     check(env, napi_get_undefined(env, &undefined));
     return undefined;
   } else {
-    return type_caster<intrinsic_t<return_type>>::to_js(env,
-                                                        std::invoke(fn, std::forward<A>(args)...));
+    return convert_return<Policy>(env, parent, std::invoke(fn, std::forward<A>(args)...));
   }
 }
 
@@ -2138,7 +2325,7 @@ inline bool called_with_new(napi_env env, napi_callback_info info) {
 }
 
 /* Node-API passes the same callback data to both halves of an accessor. */
-template <typename Owner, typename Getter, typename Setter>
+template <typename Owner, typename Getter, typename Setter, typename Policy>
 struct property_accessors {
   Getter getter;
   Setter setter;
@@ -2157,17 +2344,20 @@ struct property_accessors {
       if constexpr (std::is_void_v<Owner>) {
         if (called_with_new(env, info))
           throw type_error("anybind: static accessor is not a constructor");
-        return property.template call<Write>(env, argc, value);
+        return property.template call<Write>(env, nullptr, argc, value);
       } else {
-        auto& instance = *static_cast<Owner*>(unwrap_instance(env, self, type_id<Owner>()));
-        return property.template call<Write>(env, argc, value, instance);
+        using This =
+            std::conditional_t<!Write && function_traits<Getter>::const_method, const Owner, Owner>;
+        auto& instance = *unwrap_instance(env, self, type_id<Owner>()).template get<This>();
+        return property.template call<Write>(env, self, argc, value, instance);
       }
     });
   }
 
  private:
   template <bool Write, typename... Receiver>
-  napi_value call(napi_env env, size_t argc, napi_value value, Receiver&... receiver) {
+  napi_value call(napi_env env, napi_value parent, size_t argc, napi_value value,
+                  Receiver&... receiver) {
     if constexpr (Write) {
       if (!argc) throw type_error("anybind: property setter requires a value");
       using A = typename function_traits<Setter>::template arg_type<0>;
@@ -2183,12 +2373,12 @@ struct property_accessors {
       check(env, napi_get_undefined(env, &undefined));
       return undefined;
     } else {
-      return invoke_to_js(env, getter, receiver...);
+      return invoke_to_js<Policy>(env, parent, getter, receiver...);
     }
   }
 };
 
-template <typename F, typename Owner = void>
+template <typename F, typename Owner = void, typename Policy = return_value_policy::automatic_t>
 struct function_call {
   using args = typename function_traits<F>::args;
   F fn;
@@ -2196,10 +2386,11 @@ struct function_call {
   template <typename... A>
   napi_value operator()(napi_env env, call_receiver receiver, A&&... values) {
     if constexpr (std::is_void_v<Owner>) {
-      return invoke_to_js(env, fn, std::forward<A>(values)...);
+      return invoke_to_js<Policy>(env, nullptr, fn, std::forward<A>(values)...);
     } else {
-      return invoke_to_js(env, fn, *static_cast<Owner*>(receiver.native),
-                          std::forward<A>(values)...);
+      using This = std::conditional_t<function_traits<F>::const_method, const Owner, Owner>;
+      return invoke_to_js<Policy>(env, receiver.self, fn, *receiver.native->template get<This>(),
+                                  std::forward<A>(values)...);
     }
   }
 };
@@ -2216,10 +2407,9 @@ struct constructor_call {
     auto* registry = type_registry::try_get(env);
     const auto* info = registry ? registry->find<T>() : nullptr;
     if (!info) throw std::runtime_error("anybind: class is not registered in this environment");
-    auto instance = std::make_unique<T>(std::forward<Values>(values)...);
-    check(env, napi_type_tag_object(env, self, &info->tag));
-    check(env, napi_wrap(env, self, instance.get(), delete_native<T>, nullptr, nullptr));
-    instance.release();
+    auto instance =
+        own_instance(std::make_unique<T>(std::forward<Values>(values)...), info->shared_holder);
+    attach_instance(env, self, info->tag, instance);
     return self;
   }
 };
@@ -2233,6 +2423,7 @@ struct overload_base {
   size_t arity = 0;
   /* TypeScript parameter list and return type, e.g. `(x: number): number`, for error messages. */
   std::string signature;
+  bool requires_mutable_receiver = false;
   /* JS value kinds each parameter accepts; `undefined` too if it has a default. */
   std::vector<uint32_t> param_kinds;
 
@@ -2294,6 +2485,10 @@ struct overload_record<Call, type_list<A...>> final : overload_base {
 
   bool try_call(napi_env env, call_receiver receiver, napi_value* argv, size_t argc,
                 napi_value* result, std::string* mismatch) override {
+    if (requires_mutable_receiver && receiver.native->read_only) {
+      *mismatch = "anybind: expected a mutable instance";
+      return false;
+    }
     if (argc < min_args) {
       *mismatch = "expected at least " + std::to_string(min_args) + " argument(s), got " +
                   std::to_string(argc);
@@ -2376,7 +2571,17 @@ struct overload_set {
         throw type_error("anybind: class constructor must be called with new");
       }
       auto* reg = type_registry::try_get(env);
-      if (reg && reg->pending.native) return adopt_pending(env, info, *reg);
+      if (reg && reg->pending) {
+        napi_value arg, self;
+        size_t argc = 1;
+        check(env, napi_get_cb_info(env, info, &argc, &arg, &self, nullptr));
+        bool adopting = false;
+        if (argc == 1) check(env, napi_strict_equals(env, arg, reg->pending->token, &adopting));
+        if (adopting) {
+          attach_instance(env, self, reg->pending->tag, reg->pending->instance);
+          return self;
+        }
+      }
       return invoke_overloads(env, info);
     });
   }
@@ -2384,21 +2589,6 @@ struct overload_set {
   static void finalize(napi_env, void* data, void*) { delete static_cast<overload_set*>(data); }
 
  private:
-  /* Wraps the instance `wrap_new_instance` handed over, taking ownership of it. */
-  static napi_value adopt_pending(napi_env env, napi_callback_info info, type_registry& reg) {
-    const auto pending = std::exchange(reg.pending, {});
-    try {
-      napi_value self = nullptr;
-      check(env, napi_get_cb_info(env, info, nullptr, nullptr, &self, nullptr));
-      check(env, napi_type_tag_object(env, self, pending.tag));
-      check(env, napi_wrap(env, self, pending.native, pending.finalize, nullptr, nullptr));
-      return self;
-    } catch (...) {
-      pending.finalize(env, pending.native, nullptr);
-      throw;
-    }
-  }
-
   static napi_value invoke_overloads(napi_env env, napi_callback_info info) {
     constexpr size_t inline_capacity = 8;
     napi_value inline_argv[inline_capacity];
@@ -2416,7 +2606,7 @@ struct overload_set {
       argv = heap_argv.data();
     }
     call_receiver receiver{self, nullptr};
-    if (set->receiver_type) receiver.native = unwrap_instance(env, self, set->receiver_type);
+    if (set->receiver_type) receiver.native = &unwrap_instance(env, self, set->receiver_type);
     return set->dispatch(env, receiver, argv, argc);
   }
 
@@ -2670,7 +2860,7 @@ class value {
                   "anybind::value::as<T>: T must not be or contain std::string_view, which "
                   "would dangle; use std::string instead.");
     require_handle();
-    return detail::type_caster<detail::intrinsic_t<T>>::from_js(env_, raw_);
+    return detail::cast_from_js<T>(env_, raw_);
   }
 
   /** Converts a C++ value to a scoped JS `value` in `env`. */
@@ -3283,7 +3473,7 @@ struct type_caster<std::function<R(Args...)>> {
       (void)result;
     } else {
       try {
-        return type_caster<intrinsic_t<R>>::from_js(env, result.raw());
+        return cast_from_js<R>(env, result.raw());
       } catch (const type_error& e) {
         throw type_error(std::string("callback return value: ") + e.what());
       }
@@ -3345,18 +3535,30 @@ class module_ {
   const std::string& dts() const { return dts_; }
 
  private:
-  template <typename T>
+  template <typename T, typename Holder>
   friend class class_;
   template <typename E>
   friend class enum_;
 
-  template <typename Owner, typename Func, typename... Extra>
+  template <typename Owner, typename Func, typename... Extra,
+            std::enable_if_t<(detail::is_arg<std::decay_t<Extra>>::value && ...), int> = 0>
   auto make_function(Func&& f, Extra&&... extra) const {
+    return make_function<Owner>(std::forward<Func>(f), return_value_policy::automatic,
+                                std::forward<Extra>(extra)...);
+  }
+
+  template <typename Owner, typename Func, typename Policy, typename... Extra,
+            std::enable_if_t<std::is_base_of_v<return_value_policy::tag, Policy>, int> = 0>
+  auto make_function(Func&& f, Policy, Extra&&... extra) const {
+    static_assert(!std::is_same_v<Policy, return_value_policy::reference_internal_t> ||
+                      !std::is_void_v<Owner>,
+                  "anybind: reference_internal requires an instance receiver");
     using F = std::decay_t<Func>;
     using traits = detail::function_traits<F>;
     auto ctx = ts_context();
-    auto record = detail::make_overload<detail::function_call<F, Owner>>(
+    auto record = detail::make_overload<detail::function_call<F, Owner, Policy>>(
         typename traits::args{}, std::forward<Func>(f), ctx, std::forward<Extra>(extra)...);
+    if constexpr (!std::is_void_v<Owner>) record->requires_mutable_receiver = !traits::const_method;
     record->signature += ": ";
     detail::ts_write_wrapped<detail::ts_of<typename traits::return_type>, detail::ts_dir::out, 0>(
         record->signature, ctx);
@@ -3485,13 +3687,15 @@ class module_ {
     return local_name_for(name, needs_alias);
   }
 
-  size_t publish_type(export_entry entry, const void* id, napi_value value) {
+  size_t publish_type(export_entry entry, const void* id, napi_value value,
+                      bool shared_holder = false) {
     entries_.push_back(std::move(entry));
     try {
       napi_ref ref = nullptr;
       detail::check(env_, napi_create_reference(env_, value, 1, &ref));
       auto& added = entries_.back();
       auto& info = registry_->register_type(env_, id, added.name, ref, added.local);
+      info.shared_holder = shared_holder;
       added.type = &info;
       try {
         auto declarations = render_dts();
@@ -3511,7 +3715,7 @@ class module_ {
     return entries_.size() - 1;
   }
 
-  size_t add_class(const char* name, const void* id,
+  size_t add_class(const char* name, const void* id, bool shared_holder,
                    std::unique_ptr<detail::overload_base> record) {
     auto local = type_local_name(name);
     auto constructors = std::make_unique<detail::overload_set>();
@@ -3525,7 +3729,7 @@ class module_ {
     detail::check(env_, napi_add_finalizer(env_, ctor, constructors.get(),
                                            detail::overload_set::finalize, nullptr, nullptr));
     constructors.release();
-    return publish_type({name, std::move(local), std::move(binding)}, id, ctor);
+    return publish_type({name, std::move(local), std::move(binding)}, id, ctor, shared_holder);
   }
 
   size_t add_enum(const char* name, const void* id, bool is_flags) {
@@ -3631,8 +3835,11 @@ class module_ {
     define_member(entry, {name, std::move(method), target}, desc);
   }
 
-  template <typename Owner, typename Getter, typename Setter>
-  void add_property(size_t index, const char* name, Getter getter, Setter setter) {
+  template <typename Owner, typename Getter, typename Setter, typename Policy>
+  void add_property(size_t index, const char* name, Getter getter, Setter setter, Policy) {
+    static_assert(!std::is_same_v<Policy, return_value_policy::reference_internal_t> ||
+                      !std::is_void_v<Owner>,
+                  "anybind: reference_internal requires an instance receiver");
     using G = detail::function_traits<Getter>;
     constexpr bool is_static = std::is_void_v<Owner>;
     constexpr auto target = is_static ? member_target::constructor : member_target::prototype;
@@ -3649,7 +3856,7 @@ class module_ {
       if (!getter) throw std::invalid_argument("anybind: null property getter");
     }
 
-    using accessors = detail::property_accessors<Owner, Getter, Setter>;
+    using accessors = detail::property_accessors<Owner, Getter, Setter, Policy>;
     auto ctx = ts_context();
     property_types types{
         detail::ts_format<detail::ts_of<typename G::return_type>>(detail::ts_dir::out, ctx), {}};
@@ -3794,8 +4001,11 @@ class enum_ {
 };
 
 /** Exports a C++ class with JS-owned instances. Use this builder during module initialization. */
-template <typename T>
+template <typename T, typename Holder = std::unique_ptr<T>>
 class class_ {
+  static_assert(std::is_same_v<Holder, std::unique_ptr<T>> ||
+                    std::is_same_v<Holder, std::shared_ptr<T>>,
+                "anybind::class_: holder must be unique_ptr<T> or shared_ptr<T>");
   static_assert(std::is_class_v<T> && std::is_same_v<T, detail::intrinsic_t<T>>,
                 "anybind::class_<T>: T must be an unqualified class type");
 
@@ -3806,7 +4016,7 @@ class class_ {
   template <typename... A, typename... Extra>
   class_(module_& m, const char* name, init<A...> signature, Extra&&... extra)
       : module_ref_(m),
-        index_(m.add_class(name, detail::type_id<T>(),
+        index_(m.add_class(name, detail::type_id<T>(), std::is_same_v<Holder, std::shared_ptr<T>>,
                            make_constructor(m, signature, std::forward<Extra>(extra)...))) {}
 
   /** Adds another constructor overload in declaration order. */
@@ -3847,34 +4057,34 @@ class class_ {
   }
 
   /** Binds a read-only prototype property to a zero-argument getter. */
-  template <typename Getter>
-  class_& def_property_readonly(const char* name, Getter getter) {
-    module_ref_.add_property<T>(index_, name, getter, nullptr);
+  template <typename Getter, typename Policy = return_value_policy::automatic_t>
+  class_& def_property_readonly(const char* name, Getter getter, Policy policy = {}) {
+    module_ref_.add_property<T>(index_, name, getter, nullptr, policy);
     return *this;
   }
 
   /** Binds a prototype property to a getter and a single-argument setter. */
-  template <typename Getter, typename Setter>
-  class_& def_property(const char* name, Getter getter, Setter setter) {
+  template <typename Getter, typename Setter, typename Policy = return_value_policy::automatic_t>
+  class_& def_property(const char* name, Getter getter, Setter setter, Policy policy = {}) {
     static_assert(std::is_member_function_pointer_v<Setter>,
                   "anybind::class_::def_property: expected a setter member function");
-    module_ref_.add_property<T>(index_, name, getter, setter);
+    module_ref_.add_property<T>(index_, name, getter, setter, policy);
     return *this;
   }
 
   /** Binds a read-only property on the class constructor to a zero-argument callable. */
-  template <typename Getter>
-  class_& def_property_readonly_static(const char* name, Getter getter) {
-    module_ref_.add_property<void>(index_, name, std::move(getter), nullptr);
+  template <typename Getter, typename Policy = return_value_policy::automatic_t>
+  class_& def_property_readonly_static(const char* name, Getter getter, Policy policy = {}) {
+    module_ref_.add_property<void>(index_, name, std::move(getter), nullptr, policy);
     return *this;
   }
 
   /** Binds a property on the class constructor to a getter and a single-argument setter. */
-  template <typename Getter, typename Setter>
-  class_& def_property_static(const char* name, Getter getter, Setter setter) {
+  template <typename Getter, typename Setter, typename Policy = return_value_policy::automatic_t>
+  class_& def_property_static(const char* name, Getter getter, Setter setter, Policy policy = {}) {
     static_assert(!std::is_same_v<Setter, decltype(nullptr)>,
                   "anybind::class_::def_property_static: expected a setter");
-    module_ref_.add_property<void>(index_, name, std::move(getter), std::move(setter));
+    module_ref_.add_property<void>(index_, name, std::move(getter), std::move(setter), policy);
     return *this;
   }
 

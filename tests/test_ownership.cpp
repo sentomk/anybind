@@ -1,0 +1,103 @@
+#include <anybind/anybind.h>
+
+#include <atomic>
+#include <memory>
+#include <utility>
+
+namespace {
+
+struct Item {
+  explicit Item(int n) : value(n) {}
+  int get() const { return value; }
+  void set(int n) { value = n; }
+  int value;
+};
+
+std::atomic<int> parents_alive{0};
+std::atomic<int> custom_deletions{0};
+struct Parent {
+  Parent() { ++parents_alive; }
+  ~Parent() { --parents_alive; }
+  Parent(const Parent&) = delete;
+  Item& child() { return item; }
+  const Item* view() const { return &item; }
+  Item item{7};
+};
+
+struct Cleanup {
+  void operator()(Item* item) const {
+    ++custom_deletions;
+    delete item;
+  }
+};
+
+struct Shared : std::enable_shared_from_this<Shared> {
+  explicit Shared(int n) : value(n) {}
+  std::shared_ptr<Shared> share() { return shared_from_this(); }
+  int get() const { return value; }
+  void set(int n) { value = n; }
+  int value;
+};
+
+struct CopyOnly {
+  CopyOnly() = default;
+  CopyOnly(const CopyOnly&) = default;
+  CopyOnly(CopyOnly&&) = delete;
+};
+
+struct Unique {
+  static std::atomic<int> alive;
+  explicit Unique(int n) : value(n) { ++alive; }
+  ~Unique() { --alive; }
+  Unique(const Unique&) = delete;
+  Unique(Unique&& other) noexcept : Unique(std::exchange(other.value, -1)) {}
+  int get() const { return value; }
+  int value;
+};
+std::atomic<int> Unique::alive{0};
+}  // namespace
+
+ANYBIND_MODULE(test_ownership, m) {
+  using namespace anybind::literals;
+  using policy = anybind::return_value_policy;
+
+  anybind::class_<Item>(m, "Item", anybind::init<int>{})
+      .def_property("value", &Item::get, &Item::set);
+  anybind::class_<Parent>(m, "Parent")
+      .def("child", &Parent::child, policy::reference_internal)
+      .def_property_readonly("view", &Parent::view, policy::reference_internal);
+  anybind::class_<Unique, std::unique_ptr<Unique>>(m, "Unique", anybind::init<int>{})
+      .def("get", &Unique::get);
+  anybind::class_<Shared, std::shared_ptr<Shared>>(m, "Shared", anybind::init<int>{})
+      .def_property("value", &Shared::get, &Shared::set)
+      .def("share", &Shared::share);
+  anybind::class_<CopyOnly>(m, "CopyOnly");
+  m.def("copyOnly", [] { return CopyOnly{}; });
+  m.def("moveOut", [](Unique& item) -> Unique& { return item; }, policy::move);
+  m.def("moveReturn", [](Unique& item) -> Unique&& { return std::move(item); });
+  m.def("allocate", [](int n) -> Unique* { return n ? new Unique(n) : nullptr; }, "n"_a);
+  m.def("adopt", [](int n) { return new Unique(n); }, policy::take_ownership, "n"_a);
+  m.def("unique", [](bool present) { return present ? std::make_unique<Unique>(3) : nullptr; });
+  m.def("custom", [] { return std::unique_ptr<Item, Cleanup>(new Item(9)); });
+  m.def("borrow", [](Item& i) -> Item& { return i; }, policy::reference);
+  m.def("copy", [](Item* i) { return i; }, policy::copy);
+  m.def("read", [](const Item& i) { return i.get(); });
+  m.def("change", [](Item& i) { i.set(77); });
+  m.def("changeHandle", [](anybind::value value) { value.as<Item&>().set(15); });
+  m.def("changePtr", [](Item* i) {
+    if (i) i->set(77);
+  });
+  m.def("inspect", [](Item&) { return false; });
+  m.def("inspect", [](const Item&) { return true; });
+  m.def("alias", [](std::shared_ptr<Shared> item) { return item; }, "item"_a);
+  m.def("constAlias", [](std::shared_ptr<const Shared> item) { return item; });
+  m.def("allocateShared", [] { return new Shared(12); });
+  m.def("sharedItem", [](std::shared_ptr<Item> item) { return item; });
+  auto& saved = anybind::env_data<std::shared_ptr<Shared>>(m.env());
+  m.def("saveShared", [&saved](std::shared_ptr<Shared> item) { saved = std::move(item); });
+  m.def("savedShared", [&saved] { return saved; });
+  m.def("newSharedItem", [] { return std::make_shared<Item>(19); });
+  m.def("parentsAlive", [] { return parents_alive.load(); });
+  m.def("uniqueAlive", [] { return Unique::alive.load(); });
+  m.def("customDeletions", [] { return custom_deletions.load(); });
+}

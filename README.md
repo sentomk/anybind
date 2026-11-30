@@ -138,9 +138,47 @@ it. Parameters accept only instances of that class (including JS subclasses):
 | `T`              | an instance           | a copy                                |
 | `T*`, `const T*` | an instance or `null` | `null` becomes `nullptr`              |
 
-Returning `T` by value moves it into a new JS instance; returning a reference
-copies it. Returning a raw pointer does not compile yet: it needs an ownership
-policy (planned). The same C++ object returned twice is two JS objects for now.
+### Ownership and lifetime
+
+Choose a return policy immediately after the callable and before any named arguments.
+For a writable property, put it after the setter. The policy applies to the getter.
+
+| C++ return              | Default behaviour                                       |
+| ----------------------- | ------------------------------------------------------- |
+| `T*`                    | JS adopts the allocation.                               |
+| `T&`, `const T&`        | JS gets an independent copy.                            |
+| `T`, `T&&`              | The value moves into a new JS instance.                 |
+| `std::unique_ptr<T, D>` | The wrapper takes the holder and preserves its deleter. |
+| `std::shared_ptr<T>`    | The wrapper shares the existing control block.          |
+
+Null pointers and empty smart pointers become JS `null`, with type `T | null`.
+Transfer a fresh allocation only once. JS deletes it when the wrapper is collected.
+For a direct pointer return, `return_value_policy::take_ownership` spells out the default.
+Use `copy` for an independent copy and `move` to move the pointee into a new wrapper.
+Repeated conversions can produce distinct JS wrappers.
+
+```cpp
+using policy = anybind::return_value_policy;
+anybind::class_<Document, std::shared_ptr<Document>>(m, "Document")
+    .def_property_readonly("root", &Document::root, policy::reference_internal);
+m.def("activeDocument", &active_document, policy::reference);
+m.def("openDocument", &open_document);  // returns std::shared_ptr<Document>
+```
+
+Use `reference` for a borrowed pointer or lvalue reference whose native owner
+will outlive every JS use. Use `reference_internal` on an instance method or
+getter for a member of the receiver. The child wrapper keeps the JS receiver
+alive, including through a chain of such returns. The C++ member must still
+remain at a stable address. Borrowing a `const T` gives a read-only native view.
+Setters, non-const methods and conversions to mutable references or pointers
+raise a JS `TypeError` on this view.
+
+`class_<T>` uses `std::unique_ptr<T>` for objects constructed by JS. Spell
+this as `class_<T, std::unique_ptr<T>>` or select `class_<T, std::shared_ptr<T>>`
+to allow C++ to retain a shared owner after a JS call. A `std::shared_ptr<T>`
+parameter accepts a shared-held wrapper or `null`. Borrowed and unique-held
+wrappers can be passed to C++ by pointer or reference. Unique ownership
+transfers from C++ to JS through an rvalue `unique_ptr`. Raw pointers passed to JS callbacks are borrowed.
 
 ## Enums
 

@@ -17,12 +17,18 @@ const cases = [
     "value::as<std::string_view>()",
     /must not be or contain std::string_view/,
   ],
-  [7, "returning a raw pointer to a bound class", /needs an ownership policy/],
+  [
+    7,
+    "borrowing a temporary bound class",
+    /borrowed return must be a pointer or lvalue reference/,
+  ],
   [
     8,
     "an rvalue-reference parameter of a bound class",
     /cannot be an rvalue reference/,
   ],
+  [9, "reference_internal without a receiver", /requires an instance receiver/],
+  [10, "consuming unique ownership from JS", /unique_ptr cannot be taken/],
 ];
 
 function build(id) {

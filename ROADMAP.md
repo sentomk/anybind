@@ -113,8 +113,8 @@ with this?_ It ships only once every release criterion below is met.
          accepting `null`) and return values (moved or copied into a new JS instance),
          including inside containers and optionals, with TypeScript declarations.
    - [ ] Single inheritance with TypeScript `extends`.
-   - [ ] Ownership policies (take ownership, reference, reference-internal,
-         `std::shared_ptr`). The default follows pybind11/nanobind's "automatic": a
+   - [x] Ownership policies (take ownership, copy, move, reference, reference-internal)
+         and `std::unique_ptr` / `std::shared_ptr` holders. The default follows pybind11/nanobind's "automatic": a
          returned raw pointer is owned by JS, an lvalue reference is copied, an rvalue
          is moved.
    - [ ] Object identity: the same C++ object always maps to the same JS object
