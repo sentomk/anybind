@@ -512,6 +512,29 @@ inline constexpr bool contains_view_v = contains_view<intrinsic_t<T>>::value;
                 "a container, variant, or struct field; the view would dangle. Use "        \
                 "std::string instead.")
 
+/* Native defaults bypass from_js. A caster may still need to check the stored value
+ * against the current environment, for example when an enum was registered later. */
+template <typename T, typename = void>
+struct has_default_validator : std::false_type {};
+
+template <typename T>
+struct has_default_validator<T,
+                             std::void_t<decltype(type_caster<T>::validate_default(
+                                 std::declval<napi_env>(), std::declval<const storage_t<T>&>()))>>
+    : std::true_type {};
+
+template <typename T, typename Value>
+void validate_native_default(napi_env env, const Value& value) {
+  if constexpr (has_default_validator<T>::value) type_caster<T>::validate_default(env, value);
+}
+
+template <typename T, typename Range>
+void validate_sequence_default(napi_env env, const Range& values) {
+  if constexpr (has_default_validator<T>::value) {
+    for (const auto& value : values) validate_native_default<T>(env, value);
+  }
+}
+
 template <>
 struct type_caster<std::string_view> {
   using ts = anybind::ts::string;
@@ -530,6 +553,10 @@ template <typename T>
 struct type_caster<std::optional<T>> {
   using ts = anybind::ts::union_<ts_of<T>, anybind::ts::undefined>;
   using result_t = storage_t<std::optional<T>>;
+  template <typename Stored>
+  static void validate_default(napi_env env, const std::optional<Stored>& value) {
+    if (value) validate_native_default<intrinsic_t<T>>(env, *value);
+  }
   static result_t from_js(napi_env env, napi_value value) {
     napi_valuetype actual;
     check(env, napi_typeof(env, value, &actual));
@@ -550,6 +577,9 @@ template <typename T>
 struct type_caster<std::vector<T>> {
   using elem_t = intrinsic_t<T>;
   using ts = anybind::ts::array<ts_of<elem_t>>;
+  static void validate_default(napi_env env, const std::vector<T>& value) {
+    validate_sequence_default<elem_t>(env, value);
+  }
   static std::vector<T> from_js(napi_env env, napi_value value) {
     ANYBIND_DETAIL_NO_NESTED_VIEW(elem_t);
     bool is_arr = false;
@@ -610,6 +640,9 @@ template <typename T, size_t N>
 struct type_caster<std::array<T, N>> {
   using elem_t = intrinsic_t<T>;
   using ts = typename ts_fixed_array<ts_of<elem_t>, N>::type;
+  static void validate_default(napi_env env, const std::array<T, N>& value) {
+    validate_sequence_default<elem_t>(env, value);
+  }
   static std::array<T, N> from_js(napi_env env, napi_value value) {
     ANYBIND_DETAIL_NO_NESTED_VIEW(elem_t);
     bool is_arr = false;
@@ -1206,25 +1239,28 @@ napi_value map_to_js(napi_env env, const Map& value) {
   return obj;
 }
 
-template <typename V, typename Compare, typename Alloc>
-struct type_caster<std::map<std::string, V, Compare, Alloc>> {
-  using map_t = std::map<std::string, V, Compare, Alloc>;
+template <typename Map>
+struct map_caster {
+  using map_t = Map;
+  using V = typename Map::mapped_type;
   using ts = anybind::ts::record<anybind::ts::string, ts_of<V>>;
-  static map_t from_js(napi_env env, napi_value value) { return map_from_js<map_t, V>(env, value); }
-  static napi_value to_js(napi_env env, const map_t& value) {
-    return map_to_js<map_t, V>(env, value);
+
+  static void validate_default(napi_env env, const Map& values) {
+    if constexpr (has_default_validator<V>::value) {
+      for (const auto& entry : values) validate_native_default<V>(env, entry.second);
+    }
   }
+  static Map from_js(napi_env env, napi_value value) { return map_from_js<Map, V>(env, value); }
+  static napi_value to_js(napi_env env, const Map& value) { return map_to_js<Map, V>(env, value); }
 };
 
+template <typename V, typename Compare, typename Alloc>
+struct type_caster<std::map<std::string, V, Compare, Alloc>>
+    : map_caster<std::map<std::string, V, Compare, Alloc>> {};
+
 template <typename V, typename Hash, typename KeyEqual, typename Alloc>
-struct type_caster<std::unordered_map<std::string, V, Hash, KeyEqual, Alloc>> {
-  using map_t = std::unordered_map<std::string, V, Hash, KeyEqual, Alloc>;
-  using ts = anybind::ts::record<anybind::ts::string, ts_of<V>>;
-  static map_t from_js(napi_env env, napi_value value) { return map_from_js<map_t, V>(env, value); }
-  static napi_value to_js(napi_env env, const map_t& value) {
-    return map_to_js<map_t, V>(env, value);
-  }
-};
+struct type_caster<std::unordered_map<std::string, V, Hash, KeyEqual, Alloc>>
+    : map_caster<std::unordered_map<std::string, V, Hash, KeyEqual, Alloc>> {};
 
 template <>
 struct type_caster<std::monostate> {
@@ -1244,6 +1280,16 @@ template <typename... Ts>
 struct type_caster<std::variant<Ts...>> {
   using variant_t = std::variant<Ts...>;
   using ts = anybind::ts::union_<ts_of<Ts>...>;
+
+  static void validate_default(napi_env env, const variant_t& value) {
+    if constexpr ((has_default_validator<Ts>::value || ...)) {
+      std::visit(
+          [env](const auto& item) {
+            validate_native_default<intrinsic_t<decltype(item)>>(env, item);
+          },
+          value);
+    }
+  }
 
   template <size_t I>
   static bool try_alternative(napi_env env, napi_value value, std::optional<variant_t>& out) {
@@ -1504,6 +1550,10 @@ struct type_caster<E, std::enable_if_t<std::is_enum_v<E>>> {
     return static_cast<E>(number);
   }
 
+  static void validate_default(napi_env env, E value) {
+    require_member(env, static_cast<double>(value));
+  }
+
   static napi_value to_js(napi_env env, E value) {
     double number = static_cast<double>(value);
     require_member(env, number);
@@ -1736,14 +1786,15 @@ napi_value guard(napi_env env, Fn&& fn) noexcept {
 template <typename T>
 storage_t<T> load_arg(napi_env env, napi_value* argv, size_t argc, size_t index,
                       const arg_slot<storage_t<T>>& slot) {
-  if (slot.default_value.has_value()) {
-    // Missing trailing argument or explicit `undefined` falls back to default.
-    if (index >= argc) return *slot.default_value;
-    napi_valuetype actual;
-    check(env, napi_typeof(env, argv[index], &actual));
-    if (actual == napi_undefined) return *slot.default_value;
-  }
   try {
+    if (slot.default_value) {
+      napi_valuetype actual = napi_undefined;
+      if (index < argc) check(env, napi_typeof(env, argv[index], &actual));
+      if (actual == napi_undefined) {
+        validate_native_default<T>(env, *slot.default_value);
+        return *slot.default_value;
+      }
+    }
     return type_caster<T>::from_js(env, argv[index]);
   } catch (const type_error& e) {
     std::string prefix = "argument " + std::to_string(index + 1);
@@ -2798,6 +2849,21 @@ struct type_caster<T, std::enable_if_t<anybind::struct_traits<T>::is_specialized
   using ts = typename struct_ts<fields_t, traits_t::has_defaults>::type;
 
   template <typename Field>
+  static void validate_field(napi_env env, const T& value, const Field& field) {
+    try {
+      const auto& member = value.*(field.ptr);
+      validate_native_default<intrinsic_t<decltype(member)>>(env, member);
+    } catch (const type_error& e) {
+      throw type_error(std::string("property '") + Field::name + "': " + e.what());
+    }
+  }
+
+  static void validate_default(napi_env env, const T& value) {
+    std::apply([&](const auto&... fields) { (validate_field(env, value, fields), ...); },
+               traits_t::fields());
+  }
+
+  template <typename Field>
   static void read_field(napi_env env, napi_value obj, T& out, const Field& f) {
     using ValT = typename Field::value_type;
     ANYBIND_DETAIL_NO_NESTED_VIEW(ValT);
@@ -2817,6 +2883,7 @@ struct type_caster<T, std::enable_if_t<anybind::struct_traits<T>::is_specialized
     if (missing) {
       if constexpr (traits_t::has_defaults) {
         // Keep the C++ default member initializer from `T out{}`.
+        validate_field(env, out, f);
         return;
       } else if constexpr (Field::is_optional) {
         out.*(f.ptr) = std::nullopt;

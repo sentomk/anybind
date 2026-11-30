@@ -154,7 +154,8 @@ export type Color = 0 | 1;
 Bound functions can take and return the enum type. A C++ signature such as
 `Color echo(Color color)` becomes `echo(color: Color): Color`. Both directions
 accept only registered numeric values. Invalid arguments and returns raise a
-JavaScript `TypeError`.
+JavaScript `TypeError`. The same membership check applies when a call uses a
+native default, including an enum inside a container or a bound struct.
 
 ## Design goals
 

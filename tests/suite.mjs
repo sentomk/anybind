@@ -1490,8 +1490,34 @@ export function registerTests(test) {
     }
     assert.throws(() => e.echoFlag(2), TypeError);
     assert.throws(() => e.echoLimit(2 ** 53), TypeError);
-    assert.throws(() => e.unlistedColor(), TypeError);
+    assert.throws(() => e.unlistedColor(), {
+      name: "TypeError",
+      message: /registered value of enum Color/,
+    });
     assert.throws(() => e.invalidLimit(), TypeError);
+    for (const args of [[], [undefined]]) {
+      assert.equal(e.defaultColor(...args), e.Color.Green);
+      assert.throws(() => e.invalidDefaultColor(...args), {
+        name: "TypeError",
+        message:
+          /argument 1 \(color\): expected a registered value of enum Color/,
+      });
+      assert.throws(
+        () => e.paletteSize(...args),
+        /registered value of enum Color/,
+      );
+      assert.throws(
+        () => e.paletteColor(...args),
+        /property 'color': expected a registered value of enum Color/,
+      );
+    }
+    assert.equal(e.invalidDefaultColor(e.Color.Red), -1);
+    assert.equal(e.paletteSize({}), 0);
+    assert.equal(e.paletteColor({ color: e.Color.Green }), 2);
+    assert.throws(
+      () => e.paletteColor({}),
+      /property 'color': expected a registered value of enum Color/,
+    );
     assert.equal(e.pick(2), true);
     assert.equal(e.pick(7), false);
     assert.match(e.__anybind_dts__, /echoColor\(color: Color\): Color;/);
