@@ -1440,14 +1440,21 @@ struct wrapped_instance {
   virtual ~wrapped_instance() = default;
   virtual std::shared_ptr<const void> shared_owner() const { return {}; }
 
-  template <typename T>
-  T* get() const {
-    if (!std::is_const_v<T> && read_only) throw type_error("anybind: expected a mutable instance");
-    return static_cast<T*>(const_cast<void*>(pointer));
-  }
-
   const void* pointer;
   bool read_only;
+};
+
+/* A view of the requested base subobject, retaining access to the original holder. */
+struct instance_view {
+  const wrapped_instance* owner = nullptr;
+  const void* pointer = nullptr;
+
+  template <typename T>
+  T* get() const {
+    if (!std::is_const_v<T> && owner->read_only)
+      throw type_error("anybind: expected a mutable instance");
+    return static_cast<T*>(const_cast<void*>(pointer));
+  }
 };
 
 template <typename Holder>
@@ -1472,6 +1479,12 @@ std::unique_ptr<wrapped_instance> own_instance(std::unique_ptr<T, D> value, bool
 }
 
 struct type_info {
+  struct derived_type {
+    const type_info* type;
+    const void* (*to_base)(const void*);
+  };
+  const type_info* base = nullptr;
+  std::vector<derived_type> derived;
   const void* id = nullptr;
   std::string name;
   std::string ts_alias;
@@ -1593,6 +1606,22 @@ class type_registry {
   template <typename T>
   const type_info* find() const noexcept {
     return find(type_id<intrinsic_t<T>>());
+  }
+
+  template <typename T, typename Base>
+  void set_base(type_info& child) {
+    static_assert(std::is_class_v<Base> && std::is_same_v<Base, intrinsic_t<Base>> &&
+                      !std::is_same_v<T, Base> && std::is_convertible_v<T*, Base*>,
+                  "anybind: expected a distinct, public, unambiguous base class");
+    auto it = types_.find(type_id<Base>());
+    if (it == types_.end() || !it->second->export_ref)
+      throw std::invalid_argument("anybind: register the base class before declaring inheritance");
+    if (child.base) throw std::invalid_argument("anybind: class already has a registered base");
+    auto& parent = *it->second;
+    parent.derived.push_back({&child, [](const void* p) -> const void* {
+                                return static_cast<const Base*>(static_cast<const T*>(p));
+                              }});
+    child.base = &parent;
   }
 
   size_t size() const noexcept { return types_.size(); }
@@ -2086,12 +2115,26 @@ std::tuple<storage_t<A>...> load_args([[maybe_unused]] napi_env env,
   return std::tuple<storage_t<A>...>{load_arg<A>(env, argv, argc, I, std::get<I>(slots))...};
 }
 
-/*
- * The native instance `value` wraps, if it is tagged for the class `class_id` in
- * this environment; otherwise throws the TypeError `before` + class name + `after`.
- */
-inline wrapped_instance& unwrap_tagged(napi_env env, napi_value value, const void* class_id,
-                                       std::string_view before, std::string_view after) {
+/* Untagged objects are never unwrapped. Each edge adjusts to its own base subobject. */
+inline instance_view find_instance(napi_env env, napi_value value, const type_info& type) {
+  bool matches = false;
+  check(env, napi_check_object_type_tag(env, value, &type.tag, &matches));
+  if (matches) {
+    void* native = nullptr;
+    check(env, napi_unwrap(env, value, &native));
+    if (!native) throw type_error("anybind: empty native instance");
+    auto* owner = static_cast<wrapped_instance*>(native);
+    return {owner, owner->pointer};
+  }
+  for (const auto& child : type.derived) {
+    auto view = find_instance(env, value, *child.type);
+    if (view.owner) return {view.owner, child.to_base(view.pointer)};
+  }
+  return {};
+}
+
+inline instance_view unwrap_tagged(napi_env env, napi_value value, const void* class_id,
+                                   std::string_view before, std::string_view after) {
   const auto* reg = type_registry::try_get(env);
   const auto* info = reg ? reg->find(class_id) : nullptr;
   if (!info) {
@@ -2100,16 +2143,14 @@ inline wrapped_instance& unwrap_tagged(napi_env env, napi_value value, const voi
   }
   napi_valuetype kind;
   check(env, napi_typeof(env, value, &kind));
-  bool matches = false;
-  if (kind == napi_object) check(env, napi_check_object_type_tag(env, value, &info->tag, &matches));
-  if (!matches) throw type_error(std::string(before) + info->name + std::string(after));
-  void* native = nullptr;
-  check(env, napi_unwrap(env, value, &native));
-  if (!native) throw type_error("anybind: empty native instance");
-  return *static_cast<wrapped_instance*>(native);
+  if (kind == napi_object) {
+    auto view = find_instance(env, value, *info);
+    if (view.owner) return view;
+  }
+  throw type_error(std::string(before) + info->name + std::string(after));
 }
 
-inline wrapped_instance& unwrap_instance(napi_env env, napi_value self, const void* class_id) {
+inline instance_view unwrap_instance(napi_env env, napi_value self, const void* class_id) {
   return unwrap_tagged(env, self, class_id, "anybind: expected an instance of ", " as this");
 }
 
@@ -2181,8 +2222,8 @@ struct class_caster {
   static constexpr uint32_t js_kinds = js_kind::object;
 
   static instance_ref<T> from_js(napi_env env, napi_value value) {
-    const auto& wrapper = unwrap_tagged(env, value, type_id<T>(), "expected ", "");
-    return {wrapper.template get<const T>(), {}, wrapper.read_only};
+    const auto view = unwrap_tagged(env, value, type_id<T>(), "expected ", "");
+    return {view.template get<const T>(), {}, view.owner->read_only};
   }
 
   /* A returned value is moved into a new JS instance. */
@@ -2235,10 +2276,10 @@ struct type_caster<std::shared_ptr<T>, std::enable_if_t<is_bound_class_v<std::re
     napi_valuetype kind;
     check(env, napi_typeof(env, value, &kind));
     if (kind == napi_null) return {};
-    const auto& wrapper = unwrap_tagged(env, value, type_id<U>(), "expected ", " or null");
-    auto owner = wrapper.shared_owner();
+    const auto view = unwrap_tagged(env, value, type_id<U>(), "expected ", " or null");
+    auto owner = view.owner->shared_owner();
     if (!owner) throw type_error("anybind: expected a shared_ptr-held instance");
-    return std::shared_ptr<T>(owner, wrapper.template get<T>());
+    return std::shared_ptr<T>(owner, view.template get<T>());
   }
 
   static napi_value to_js(napi_env env, std::shared_ptr<T> value) {
@@ -2264,7 +2305,7 @@ struct type_caster<std::unique_ptr<T, D>,
 
 struct call_receiver {
   napi_value self = nullptr;
-  wrapped_instance* native = nullptr;
+  instance_view native{};
 };
 
 /*
@@ -2404,7 +2445,7 @@ struct function_call {
       return invoke_to_js<Policy>(env, nullptr, fn, std::forward<A>(values)...);
     } else {
       using This = std::conditional_t<function_traits<F>::const_method, const Owner, Owner>;
-      return invoke_to_js<Policy>(env, receiver.self, fn, *receiver.native->template get<This>(),
+      return invoke_to_js<Policy>(env, receiver.self, fn, *receiver.native.template get<This>(),
                                   std::forward<A>(values)...);
     }
   }
@@ -2500,7 +2541,7 @@ struct overload_record<Call, type_list<A...>> final : overload_base {
 
   bool try_call(napi_env env, call_receiver receiver, napi_value* argv, size_t argc,
                 napi_value* result, std::string* mismatch) override {
-    if (requires_mutable_receiver && receiver.native->read_only) {
+    if (requires_mutable_receiver && receiver.native.owner->read_only) {
       *mismatch = "anybind: expected a mutable instance";
       return false;
     }
@@ -2620,8 +2661,8 @@ struct overload_set {
       check(env, napi_get_cb_info(env, info, &capacity, heap_argv.data(), nullptr, nullptr));
       argv = heap_argv.data();
     }
-    call_receiver receiver{self, nullptr};
-    if (set->receiver_type) receiver.native = &unwrap_instance(env, self, set->receiver_type);
+    call_receiver receiver{self, {}};
+    if (set->receiver_type) receiver.native = unwrap_instance(env, self, set->receiver_type);
     return set->dispatch(env, receiver, argv, argc);
   }
 
@@ -4035,6 +4076,13 @@ class class_ {
       : module_ref_(m),
         index_(m.add_class(name, detail::type_id<T>(), std::is_same_v<Holder, std::shared_ptr<T>>,
                            make_constructor(m, signature, std::forward<Extra>(extra)...))) {}
+
+  /** Accept instances of T wherever the registered C++ base class is expected. */
+  template <typename Base>
+  class_& base() {
+    module_ref_.registry_->template set_base<T, Base>(*module_ref_.entries_[index_].type);
+    return *this;
+  }
 
   /** Adds another constructor overload in declaration order. */
   template <typename... A, typename... Extra>

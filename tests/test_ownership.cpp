@@ -19,6 +19,15 @@ struct Item {
   int value;
 };
 
+/* A virtual base exercises pointer adjustment, including through a second binding edge. */
+struct DerivedItem : virtual Item {
+  DerivedItem() : Item(6) {}
+};
+
+struct LeafItem : DerivedItem {
+  LeafItem() : Item(8) {}
+};
+
 std::atomic<int> parents_alive{0};
 std::atomic<int> custom_deletions{0};
 struct Parent {
@@ -76,6 +85,14 @@ ANYBIND_MODULE(test_ownership, m) {
 
   anybind::class_<Item>(m, "Item", anybind::init<int>{})
       .def_property("value", &Item::get, &Item::set);
+  anybind::class_<DerivedItem>(m, "DerivedItem").base<Item>();
+  anybind::class_<LeafItem, std::shared_ptr<LeafItem>>(m, "LeafItem").base<DerivedItem>();
+  m.def("sameOwner", [](std::shared_ptr<LeafItem> leaf, std::shared_ptr<Item> base) {
+    return !leaf.owner_before(base) && !base.owner_before(leaf);
+  });
+  m.def("leafValue", [](const LeafItem& leaf) { return leaf.value; });
+  m.def(
+      "viewLeaf", [](const LeafItem& leaf) -> const LeafItem& { return leaf; }, policy::reference);
   anybind::class_<Parent>(m, "Parent")
       .def("child", &Parent::child, policy::reference_internal)
       .def_property_readonly("view", &Parent::view, policy::reference_internal);

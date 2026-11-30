@@ -1655,6 +1655,38 @@ export function registerTests(test) {
     assert.ok(dts.includes("  dot(other: Vec2): number;\n"));
   });
 
+  test("passes derived instances through their registered native bases", () => {
+    const o = require(
+      fileURLToPath(
+        new URL("../build/tests/test_ownership.node", import.meta.url),
+      ),
+    );
+    const leaf = new o.LeafItem();
+    assert.equal(o.read(leaf), 8);
+    o.change(leaf);
+    assert.equal(o.leafValue(leaf), 77);
+    o.changeHandle(leaf);
+    assert.equal(o.leafValue(leaf), 15);
+    o.changePtr(leaf);
+    assert.equal(o.leafValue(leaf), 77);
+
+    const sharedBase = o.sharedItem(leaf);
+    assert.equal(o.sameOwner(leaf, sharedBase), true);
+    sharedBase.value = 42;
+    assert.equal(o.leafValue(leaf), 42);
+    const view = o.viewLeaf(leaf);
+    assert.equal(o.read(view), 42);
+    assert.throws(() => o.change(view), /mutable instance/);
+    assert.throws(() => o.changePtr(view), /mutable instance/);
+    assert.throws(() => o.sharedItem(new o.DerivedItem()), /shared_ptr-held/);
+    assert.throws(() => o.leafValue(new o.Item(1)), /expected LeafItem/);
+    assert.throws(() => o.read(new o.Parent()), /expected Item/);
+    assert.throws(
+      () => o.read(Object.create(o.LeafItem.prototype)),
+      /expected Item/,
+    );
+  });
+
   test("applies return policies and preserves holder ownership", () => {
     const o = require(
       fileURLToPath(

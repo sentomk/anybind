@@ -112,7 +112,8 @@ with this?_ It ships only once every release criterion below is met.
    - [x] Instances of bound classes as parameters (`T&`, `const T&`, `T` as a copy, `T*`
          accepting `null`) and return values (moved or copied into a new JS instance),
          including inside containers and optionals, with TypeScript declarations.
-   - [ ] Single inheritance with TypeScript `extends`.
+   - [x] Native upcasts through a single registered base with `class_::base<Base>()`.
+   - [ ] JavaScript prototype inheritance and matching TypeScript `extends` declarations.
    - [x] Ownership policies (take ownership, copy, move, reference, reference-internal)
          and `std::unique_ptr` / `std::shared_ptr` holders. The default follows pybind11/nanobind's "automatic": a
          returned raw pointer is owned by JS, an lvalue reference is copied, an rvalue
