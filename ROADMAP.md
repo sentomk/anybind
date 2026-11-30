@@ -104,10 +104,12 @@ with this?_ It ships only once every release criterion below is met.
          TypeScript declarations preserve distinct read and write types.
    - [x] Static methods and overloads, with TypeScript declarations.
    - [x] Read-only and writable static properties, with TypeScript declarations.
-   - [ ] Enums and inheritance. Enums are declared as a constant object plus a union of
-         its values (`export declare const Color: { readonly Red: 0; ... }` and
-         `export type Color = 0 | 1 | ...`), not as a TS `enum`, which breaks under
-         `isolatedModules` and `--erasableSyntaxOnly`. Single inheritance with TypeScript `extends`.
+   - [x] Export enum values as a constant object with read-only numeric members and a
+         TypeScript union of their literal values. The declarations support `isolatedModules`
+         and `--erasableSyntaxOnly`.
+   - [ ] Convert registered enums in function parameters and return values, preserving
+         their names in TypeScript signatures.
+   - [ ] Single inheritance with TypeScript `extends`.
    - [ ] Ownership policies (take ownership, reference, reference-internal,
          `std::shared_ptr`). The default follows pybind11/nanobind's "automatic": a
          returned raw pointer is owned by JS, an lvalue reference is copied, an rvalue

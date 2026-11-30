@@ -127,6 +127,30 @@ Calls are positional. Names appear in diagnostics and in the generated declarati
 Argument conversion, default values and overload selection follow the same rules
 as `m.def()`. To expose a zero-argument overload as well, add `.def(anybind::init<>{})`.
 
+## Enums
+
+Use `enum_<E>` to export the named values of a C++ enum:
+
+```cpp
+enum class Color { Red, Green };
+
+ANYBIND_MODULE(example, m) {
+  anybind::enum_<Color>(m, "Color").value("Red", Color::Red).value("Green", Color::Green);
+}
+```
+
+JavaScript reads `Color.Red` as `0`. Members are enumerable and read-only.
+Values must be safe JavaScript integers. Names with the same numeric value
+are preserved as separate properties and share one literal in the generated type:
+
+```ts
+export declare const Color: {
+  readonly Red: 0;
+  readonly Green: 1;
+};
+export type Color = 0 | 1;
+```
+
 ## Design goals
 
 - **Any runtime.** Uses only the ABI-stable Node-API C interface. No V8 internals, no

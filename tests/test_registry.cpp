@@ -65,7 +65,7 @@ static std::string run_checks(napi_env env) {
   const auto* beta = reg.find<Beta>();
   expect("alpha registered", alpha != nullptr && alpha->name == "Alpha");
   expect("beta registered", beta != nullptr && beta->name == "Beta");
-  expect("alpha has ctor_ref", alpha != nullptr && alpha->ctor_ref != nullptr);
+  expect("alpha has export_ref", alpha != nullptr && alpha->export_ref != nullptr);
   expect("gamma not registered initially", reg.find<Gamma>() == nullptr);
 
   if (alpha != nullptr && beta != nullptr) {

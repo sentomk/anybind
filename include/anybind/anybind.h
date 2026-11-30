@@ -30,6 +30,7 @@
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -803,7 +804,14 @@ inline void ts_append_quoted(std::string& out, std::string_view s) {
         out += "\\t";
         break;
       default:
-        out += c;
+        if (static_cast<unsigned char>(c) < 0x20) {
+          constexpr char hex[] = "0123456789abcdef";
+          out += "\\u00";
+          out += hex[static_cast<unsigned char>(c) >> 4];
+          out += hex[c & 15];
+        } else {
+          out += c;
+        }
         break;
     }
   }
@@ -819,6 +827,13 @@ inline bool ts_is_ident(std::string_view s) {
     if (i == 0 ? !letter : !(letter || digit)) return false;
   }
   return true;
+}
+
+inline void ts_append_property_name(std::string& out, std::string_view name) {
+  if (ts_is_ident(name))
+    out += name;
+  else
+    ts_append_quoted(out, name);
 }
 
 /*
@@ -987,11 +1002,7 @@ struct ts_serializer<anybind::ts::object<Fields...>> {
         if (i++ > 0) out += "; ";
         const char* raw_name = F::name;
         const std::string_view name = raw_name ? std::string_view(raw_name) : std::string_view{};
-        if (ts_is_ident(name)) {
-          out += name;
-        } else {
-          ts_append_quoted(out, name);
-        }
+        ts_append_property_name(out, name);
         out += F::optional ? "?: " : ": ";
         ts_write_wrapped<typename F::type, Dir, 0>(out, ctx);
       };
@@ -1280,7 +1291,7 @@ struct type_info {
   const void* id = nullptr;
   std::string name;
   napi_type_tag tag{0, 0};
-  napi_ref ctor_ref = nullptr;
+  napi_ref export_ref = nullptr;
   // JS can retain an accessor function after its property is deleted.
   std::vector<std::shared_ptr<void>> accessors;
 };
@@ -1347,11 +1358,11 @@ class type_registry {
     return data;
   }
 
-  /* Takes ownership of `ctor_ref` (if non-null), including on error paths. */
+  /* Takes ownership of `export_ref` (if non-null), including on error paths. */
   type_info& register_type(napi_env env, const void* id, std::string name,
-                           napi_ref ctor_ref = nullptr) {
+                           napi_ref export_ref = nullptr) {
     if (types_.find(id) != types_.end()) {
-      if (ctor_ref != nullptr) napi_delete_reference(env, ctor_ref);
+      if (export_ref != nullptr) napi_delete_reference(env, export_ref);
       throw std::runtime_error("anybind: type '" + name +
                                "' is already registered in this environment");
     }
@@ -1362,25 +1373,25 @@ class type_registry {
       info->tag = napi_type_tag{env_salt_, ++next_tag_id_};
       auto [it, inserted] = types_.emplace(id, std::move(info));
       (void)inserted;
-      // Transfer `ctor_ref` only after map insertion can no longer throw.
-      it->second->ctor_ref = ctor_ref;
+      // Transfer `export_ref` only after map insertion can no longer throw.
+      it->second->export_ref = export_ref;
       return *it->second;
     } catch (...) {
-      if (ctor_ref != nullptr) napi_delete_reference(env, ctor_ref);
+      if (export_ref != nullptr) napi_delete_reference(env, export_ref);
       throw;
     }
   }
 
-  /* Roll back a class whose constructor could not be published. */
+  /* Roll back a type whose export could not be published. */
   void unregister_type(napi_env env, const type_info& info) noexcept {
-    if (info.ctor_ref) napi_delete_reference(env, info.ctor_ref);
+    if (info.export_ref) napi_delete_reference(env, info.export_ref);
     const auto id = info.id;
     types_.erase(id);
   }
 
   template <typename T>
-  type_info& register_type(napi_env env, std::string name, napi_ref ctor_ref = nullptr) {
-    return register_type(env, type_id<intrinsic_t<T>>(), std::move(name), ctor_ref);
+  type_info& register_type(napi_env env, std::string name, napi_ref export_ref = nullptr) {
+    return register_type(env, type_id<intrinsic_t<T>>(), std::move(name), export_ref);
   }
 
   const type_info* find(const void* id) const noexcept {
@@ -1449,9 +1460,9 @@ class type_registry {
     while (!user_data_.empty()) user_data_.pop_back();
     for (auto& [id, info] : types_) {
       (void)id;
-      if (info && info->ctor_ref != nullptr) {
-        napi_delete_reference(env, info->ctor_ref);
-        info->ctor_ref = nullptr;
+      if (info && info->export_ref != nullptr) {
+        napi_delete_reference(env, info->export_ref);
+        info->export_ref = nullptr;
       }
     }
     types_.clear();
@@ -2982,12 +2993,14 @@ class module_ {
       detail::overload_set* raw_set = set.get();
       napi_value fn = detail::create_js_function(env_, export_name.c_str(), std::move(set));
       detail::check(env_, napi_set_named_property(env_, exports_, export_name.c_str(), fn));
-      entries_.push_back(export_entry{
-          export_name, local_name_for(export_name), {{std::move(sig)}, raw_set}, nullptr, {}});
+      entries_.push_back(
+          {export_name, local_name_for(export_name), overload_binding{{std::move(sig)}, raw_set}});
       dts_ = render_dts();
+    } else if (auto* overloads = std::get_if<overload_binding>(&it->binding)) {
+      append_overload(*overloads, std::move(record));
     } else {
-      if (it->type) throw std::runtime_error("anybind: export '" + export_name + "' is a class");
-      append_overload(it->binding, std::move(record));
+      const char* kind = std::holds_alternative<class_binding>(it->binding) ? "a class" : "an enum";
+      throw std::runtime_error("anybind: export '" + export_name + "' is " + kind);
     }
     return *this;
   }
@@ -3001,6 +3014,8 @@ class module_ {
  private:
   template <typename T>
   friend class class_;
+  template <typename E>
+  friend class enum_;
 
   template <typename Owner, typename Func, typename... Extra>
   auto make_function(Func&& f, Extra&&... extra) const {
@@ -3040,13 +3055,26 @@ class module_ {
     member_target target = member_target::prototype;
   };
 
+  struct class_binding {
+    overload_binding constructors;
+    std::vector<class_member> members;
+  };
+
+  struct enum_member {
+    std::string name;
+    int64_t value;
+  };
+
+  struct enum_binding {
+    std::vector<enum_member> members;
+  };
+
   struct export_entry {
     std::string name;
     /* Private declaration name, or empty if `name` can be declared directly. */
     std::string local;
-    overload_binding binding;
-    detail::type_info* type;  // Null for a free function.
-    std::vector<class_member> members;
+    std::variant<overload_binding, class_binding, enum_binding> binding;
+    detail::type_info* type = nullptr;
   };
 
   /* Class names are resolved when the declarations are rendered (`render_dts`). */
@@ -3095,16 +3123,15 @@ class module_ {
     return local;
   }
 
-  size_t add_class(const char* name, const void* id,
-                   std::unique_ptr<detail::overload_base> record) {
-    if (!name || !*name) throw std::invalid_argument("anybind: a class needs an export name");
+  std::string type_local_name(const char* name) const {
+    if (!name || !*name) throw std::invalid_argument("anybind: a bound type needs an export name");
     if (std::string_view(name) == "__anybind_dts__" ||
         std::any_of(entries_.begin(), entries_.end(),
                     [&](const export_entry& e) { return e.name == name; })) {
       throw std::runtime_error("anybind: export name '" + std::string(name) +
                                "' is already in use");
     }
-    // TypeScript also forbids these binding names in a class declaration.
+    // These names are restricted in class declarations or value/type pairs.
     constexpr std::string_view restricted[] = {
         "any",        "arguments", "await",     "bigint",    "boolean", "eval",
         "implements", "interface", "intrinsic", "let",       "never",   "number",
@@ -3114,31 +3141,23 @@ class module_ {
     for (auto word : restricted) {
       if (word == name) needs_alias = true;
     }
-    auto local = local_name_for(name, needs_alias);
-    auto constructors = std::make_unique<detail::overload_set>();
-    constructors->name = name;
-    auto sig = record->signature;
-    constructors->add(std::move(record));
-    entries_.push_back(
-        export_entry{name, std::move(local), {{std::move(sig)}, constructors.get()}, nullptr, {}});
+    return local_name_for(name, needs_alias);
+  }
+
+  size_t publish_type(export_entry entry, const void* id, napi_value value) {
+    std::string type_name = entry.local.empty() ? entry.name : entry.local;
+    entries_.push_back(std::move(entry));
     try {
-      auto& entry = entries_.back();
-      std::string type_name = entry.local.empty() ? entry.name : entry.local;
-      napi_value ctor = nullptr;
-      detail::check(env_,
-                    napi_define_class(env_, name, NAPI_AUTO_LENGTH, detail::overload_set::construct,
-                                      constructors.get(), 0, nullptr, &ctor));
-      detail::check(env_, napi_add_finalizer(env_, ctor, constructors.get(),
-                                             detail::overload_set::finalize, nullptr, nullptr));
-      constructors.release();
       napi_ref ref = nullptr;
-      detail::check(env_, napi_create_reference(env_, ctor, 1, &ref));
+      detail::check(env_, napi_create_reference(env_, value, 1, &ref));
       auto& info = registry_->register_type(env_, id, std::move(type_name), ref);
-      entry.type = &info;
+      auto& added = entries_.back();
+      added.type = &info;
       try {
         auto declarations = render_dts();
         napi_property_descriptor desc{
-            name, nullptr, nullptr, nullptr, nullptr, ctor, napi_default_jsproperty, nullptr};
+            added.name.c_str(),      nullptr, nullptr, nullptr, nullptr, value,
+            napi_default_jsproperty, nullptr};
         detail::check(env_, napi_define_properties(env_, exports_, 1, &desc));
         dts_.swap(declarations);
       } catch (...) {
@@ -3150,6 +3169,53 @@ class module_ {
       throw;
     }
     return entries_.size() - 1;
+  }
+
+  size_t add_class(const char* name, const void* id,
+                   std::unique_ptr<detail::overload_base> record) {
+    auto local = type_local_name(name);
+    auto constructors = std::make_unique<detail::overload_set>();
+    constructors->name = name;
+    class_binding binding{{{record->signature}, constructors.get()}, {}};
+    constructors->add(std::move(record));
+    napi_value ctor = nullptr;
+    detail::check(env_,
+                  napi_define_class(env_, name, NAPI_AUTO_LENGTH, detail::overload_set::construct,
+                                    constructors.get(), 0, nullptr, &ctor));
+    detail::check(env_, napi_add_finalizer(env_, ctor, constructors.get(),
+                                           detail::overload_set::finalize, nullptr, nullptr));
+    constructors.release();
+    return publish_type({name, std::move(local), std::move(binding)}, id, ctor);
+  }
+
+  size_t add_enum(const char* name, const void* id) {
+    auto local = type_local_name(name);
+    napi_value object = nullptr;
+    detail::check(env_, napi_create_object(env_, &object));
+    return publish_type({name, std::move(local), enum_binding{}}, id, object);
+  }
+
+  void add_enum_value(size_t index, const char* name, int64_t value, napi_value js_value) {
+    if (!name || !*name) throw std::invalid_argument("anybind: an enum value needs a name");
+    auto& entry = entries_[index];
+    auto& members = std::get<enum_binding>(entry.binding).members;
+    if (std::any_of(members.begin(), members.end(),
+                    [&](const enum_member& m) { return m.name == name; }))
+      throw std::invalid_argument("anybind: duplicate enum member '" + entry.name + "." + name +
+                                  "'");
+    napi_value object = nullptr;
+    detail::check(env_, napi_get_reference_value(env_, entry.type->export_ref, &object));
+    members.push_back({name, value});
+    try {
+      auto declarations = render_dts();
+      napi_property_descriptor desc{name,    nullptr,  nullptr,         nullptr,
+                                    nullptr, js_value, napi_enumerable, nullptr};
+      detail::check(env_, napi_define_properties(env_, object, 1, &desc));
+      dts_.swap(declarations);
+    } catch (...) {
+      members.pop_back();
+      throw;
+    }
   }
 
   static class_member* find_member(export_entry& entry, const char* name,
@@ -3164,7 +3230,7 @@ class module_ {
         throw std::invalid_argument("anybind: reserved static member name '" + std::string(key) +
                                     "'");
     }
-    for (auto& member : entry.members) {
+    for (auto& member : std::get<class_binding>(entry.binding).members) {
       if (member.target == target && member.name == name) return &member;
     }
     return nullptr;
@@ -3173,13 +3239,14 @@ class module_ {
   void define_member(export_entry& entry, class_member member, const napi_property_descriptor& desc,
                      std::shared_ptr<void> accessors = {}) {
     napi_value ctor = nullptr;
-    detail::check(env_, napi_get_reference_value(env_, entry.type->ctor_ref, &ctor));
+    detail::check(env_, napi_get_reference_value(env_, entry.type->export_ref, &ctor));
 
     napi_value target = ctor;
     if (member.target == member_target::prototype)
       detail::check(env_, napi_get_named_property(env_, ctor, "prototype", &target));
 
-    entry.members.push_back(std::move(member));
+    auto& members = std::get<class_binding>(entry.binding).members;
+    members.push_back(std::move(member));
     try {
       auto declarations = render_dts();
       // A replacement prototype can expose the accessor functions even if its
@@ -3188,7 +3255,7 @@ class module_ {
       detail::check(env_, napi_define_properties(env_, target, 1, &desc));
       dts_.swap(declarations);
     } catch (...) {
-      entry.members.pop_back();
+      members.pop_back();
       throw;
     }
   }
@@ -3270,19 +3337,38 @@ class module_ {
     }
   }
 
+  static void append_enum(std::string& out, const export_entry& entry,
+                          const enum_binding& binding) {
+    const auto& name = entry.local.empty() ? entry.name : entry.local;
+    out += entry.local.empty() ? "export declare const " : "declare const ";
+    out += name + ": {\n";
+    std::string values;
+    std::unordered_set<int64_t> seen;
+    for (const auto& member : binding.members) {
+      out += "  readonly ";
+      detail::ts_append_property_name(out, member.name);
+      auto literal = std::to_string(member.value);
+      out += ": " + literal + ";\n";
+      if (seen.insert(member.value).second) {
+        if (!values.empty()) values += " | ";
+        values += literal;
+      }
+    }
+    out += "};\n";
+    if (entry.local.empty()) out += "export ";
+    out += "type " + name + " = " + (values.empty() ? "never" : values) + ";\n";
+  }
+
   std::string render_dts() const {
     std::string out;
     for (const auto& e : entries_) {
-      if (e.type) {
+      if (const auto* cls = std::get_if<class_binding>(&e.binding)) {
         out += e.local.empty() ? "export class " + e.name : "declare class " + e.local;
         out += " {\n";
-        append_signatures(out, "  constructor", e.binding);
-        for (const auto& member : e.members) {
+        append_signatures(out, "  constructor", cls->constructors);
+        for (const auto& member : cls->members) {
           std::string name;
-          if (detail::ts_is_ident(member.name))
-            name = member.name;
-          else
-            detail::ts_append_quoted(name, member.name);
+          detail::ts_append_property_name(name, member.name);
           std::string prefix = member.target == member_target::constructor ? "  static " : "  ";
           if (const auto* method = std::get_if<method_binding>(&member.binding)) {
             append_signatures(out, prefix + name, method->overloads);
@@ -3299,10 +3385,12 @@ class module_ {
           }
         }
         out += "}\n";
+      } else if (const auto* enumeration = std::get_if<enum_binding>(&e.binding)) {
+        append_enum(out, e, *enumeration);
       } else {
         append_signatures(
             out, e.local.empty() ? "export function " + e.name : "declare function " + e.local,
-            e.binding);
+            std::get<overload_binding>(e.binding));
       }
       if (e.local.empty()) continue;
       out += "export { ";
@@ -3327,6 +3415,31 @@ class module_ {
   std::vector<export_entry> entries_;
 };
 
+/** Exports named C++ enum values as read-only numeric properties during module initialization. */
+template <typename E>
+class enum_ {
+  static_assert(std::is_enum_v<E> && std::is_same_v<E, detail::intrinsic_t<E>>,
+                "anybind::enum_<E>: E must be an unqualified enum type");
+
+ public:
+  enum_(module_& m, const char* name)
+      : module_ref_(m), index_(m.add_enum(name, detail::type_id<E>())) {}
+
+  /** Adds a named value. Different names may refer to the same numeric value. */
+  enum_& value(const char* name, E value) {
+    // Promote small underlying types (including bool) to a number. The integer
+    // caster rejects values outside the JS safe range before we store the literal.
+    auto number = +static_cast<std::underlying_type_t<E>>(value);
+    napi_value js_value = detail::type_caster<decltype(number)>::to_js(module_ref_.env(), number);
+    module_ref_.add_enum_value(index_, name, static_cast<int64_t>(number), js_value);
+    return *this;
+  }
+
+ private:
+  module_& module_ref_;
+  size_t index_;
+};
+
 /** Exports a C++ class with JS-owned instances. Use this builder during module initialization. */
 template <typename T>
 class class_ {
@@ -3347,7 +3460,8 @@ class class_ {
   template <typename... A, typename... Extra>
   class_& def(init<A...> signature, Extra&&... extra) {
     auto record = make_constructor(module_ref_, signature, std::forward<Extra>(extra)...);
-    module_ref_.append_overload(module_ref_.entries_[index_].binding, std::move(record));
+    auto& cls = std::get<module_::class_binding>(module_ref_.entries_[index_].binding);
+    module_ref_.append_overload(cls.constructors, std::move(record));
     return *this;
   }
 

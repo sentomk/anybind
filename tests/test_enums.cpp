@@ -1,0 +1,45 @@
+#include <anybind/anybind.h>
+#include <stdint.h>
+
+#include <stdexcept>
+
+namespace {
+
+enum class Color : int { Red = -1, Green = 2, Alias = Green };
+enum Limit : uint64_t { Max = 9007199254740991ULL, TooLarge = UINT64_MAX };
+enum class Flag : bool { Off, On };
+enum class Empty {};
+struct Other {};
+
+template <typename Error, typename F>
+void expect_rejected(F attempt) {
+  try {
+    attempt();
+  } catch (const Error&) {
+    return;
+  }
+  throw std::logic_error("invalid enum binding accepted");
+}
+
+}  // namespace
+
+ANYBIND_MODULE(test_enums, m) {
+  anybind::enum_<Color> color(m, "Color");
+  color.value("Red", Color::Red).value("Green", Color::Green);
+  expect_rejected<std::invalid_argument>([&] { color.value("Red", Color::Green); });
+  expect_rejected<std::invalid_argument>([&] { color.value("", Color::Red); });
+  expect_rejected<std::runtime_error>([&] { m.def("Color", [] {}); });
+  expect_rejected<std::runtime_error>([&] { anybind::class_<Other>(m, "Color"); });
+  expect_rejected<std::runtime_error>([&] { anybind::enum_<Color>(m, "OtherColor"); });
+  expect_rejected<std::runtime_error>([&] { anybind::enum_<Flag>(m, "Color"); });
+  expect_rejected<std::runtime_error>([&] { anybind::enum_<Flag>(m, "__anybind_dts__"); });
+
+  anybind::enum_<Limit> limit(m, "size-limit");
+  expect_rejected<std::range_error>([&] { limit.value("tooLarge", TooLarge); });
+  limit.value("max-safe", Max);
+  anybind::enum_<Flag>(m, "default").value("Off", Flag::Off).value("On", Flag::On);
+  anybind::enum_<Empty>(m, "Empty");
+
+  // The builder still refers to its original export after later registrations.
+  color.value("also-green", Color::Alias).value("__proto__", Color::Red).value("a\1b", Color::Red);
+}
