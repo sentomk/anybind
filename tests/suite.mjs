@@ -94,6 +94,9 @@ export function registerTests(test) {
   });
 
   test("declares reserved and non-identifier export names via aliases", () => {
+    const proto = Object.getOwnPropertyDescriptor(m, "__proto__");
+    assert.equal(proto.value(3, 4), 7);
+    assert.doesNotMatch(m.__anybind_dts__, /function __anybind_dts__/);
     assert.equal(m.delete(1), 2);
     assert.equal(m["my-fn"](2), 4);
     assert.equal(m["my.fn"](2), 6);

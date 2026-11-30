@@ -35,6 +35,13 @@ ANYBIND_MODULE(test_basic, m) {
       "keywords", [](int a, int b, int c, int d) { return a + b + c + d; }, "default"_a, "this"_a,
       "my-arg"_a, "2d"_a);
   // Export names that are reserved words or not identifiers get an aliased declaration.
+  try {
+    m.def("__anybind_dts__", [] {});
+    throw std::logic_error("reserved declaration metadata name was accepted");
+  } catch (const std::runtime_error& err) {
+    if (std::string(err.what()).find("__anybind_dts__") == std::string::npos) throw;
+  }
+  m.def("__proto__", &add);
   m.def("delete", [](int v) { return v + 1; });
   m.def("my-fn", [](int v) { return v * 2; });
   m.def("my.fn", [](int v) { return v * 3; });

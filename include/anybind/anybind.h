@@ -3072,9 +3072,9 @@ class module_ {
    */
   template <typename Func, typename... Extra>
   module_& def(const char* name, Func&& f, Extra&&... extra) {
-    auto record = make_function<void>(std::forward<Func>(f), std::forward<Extra>(extra)...);
-
     const std::string export_name = name ? name : "";
+    check_export_name(export_name);
+    auto record = make_function<void>(std::forward<Func>(f), std::forward<Extra>(extra)...);
     auto it = std::find_if(entries_.begin(), entries_.end(),
                            [&](const export_entry& e) { return e.name == export_name; });
     if (it == entries_.end()) {
@@ -3084,10 +3084,16 @@ class module_ {
       set->add(std::move(record));
       detail::overload_set* raw_set = set.get();
       napi_value fn = detail::create_js_function(env_, export_name.c_str(), std::move(set));
-      detail::check(env_, napi_set_named_property(env_, exports_, export_name.c_str(), fn));
       entries_.push_back(
           {export_name, local_name_for(export_name), overload_binding{{std::move(sig)}, raw_set}});
-      dts_ = render_dts();
+      try {
+        auto declarations = render_dts();
+        detail::define_own_property(env_, exports_, export_name.c_str(), fn);
+        dts_.swap(declarations);
+      } catch (...) {
+        entries_.pop_back();
+        throw;
+      }
     } else if (auto* overloads = std::get_if<overload_binding>(&it->binding)) {
       append_overload(*overloads, std::move(record));
     } else {
@@ -3215,10 +3221,15 @@ class module_ {
     return local;
   }
 
+  static void check_export_name(std::string_view name) {
+    if (name == "__anybind_dts__")
+      throw std::runtime_error("anybind: export name '__anybind_dts__' is already in use");
+  }
+
   std::string type_local_name(const char* name) const {
     if (!name || !*name) throw std::invalid_argument("anybind: a bound type needs an export name");
-    if (std::string_view(name) == "__anybind_dts__" ||
-        std::any_of(entries_.begin(), entries_.end(),
+    check_export_name(name);
+    if (std::any_of(entries_.begin(), entries_.end(),
                     [&](const export_entry& e) { return e.name == name; })) {
       throw std::runtime_error("anybind: export name '" + std::string(name) +
                                "' is already in use");
