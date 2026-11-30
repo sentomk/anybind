@@ -1687,6 +1687,82 @@ export function registerTests(test) {
     );
   });
 
+  test("inherits instance and static members through the registered JS prototypes", () => {
+    const o = require(
+      fileURLToPath(
+        new URL("../build/tests/test_ownership.node", import.meta.url),
+      ),
+    );
+    for (const [child, base] of [
+      [o.DerivedItem, o.Item],
+      [o.LeafItem, o.DerivedItem],
+    ]) {
+      assert.equal(Object.getPrototypeOf(child), base);
+      assert.equal(Object.getPrototypeOf(child.prototype), base.prototype);
+      assert.equal(child.prototype.constructor, child);
+    }
+    class JsLeaf extends o.LeafItem {}
+    const leaf = new JsLeaf();
+    for (const ctor of [JsLeaf, o.LeafItem, o.DerivedItem, o.Item]) {
+      assert.ok(leaf instanceof ctor);
+    }
+    assert.equal(new o.Item(4) instanceof o.DerivedItem, false);
+    assert.equal(new o.DerivedItem().value, 6);
+    assert.equal(leaf.value, 8);
+    leaf.value = 13;
+    assert.equal(leaf.get(), 26);
+    assert.equal(o.Item.prototype.get.call(leaf), 13);
+    const view = o.viewLeaf(leaf);
+    assert.equal(view.get(), 26);
+    assert.throws(() => {
+      view.value = 1;
+    }, /mutable instance/);
+    assert.throws(() => Object.create(JsLeaf.prototype).get(), TypeError);
+    assert.equal(Object.hasOwn(o.LeafItem.prototype, "get"), false);
+    assert.equal(Object.hasOwn(o.DerivedItem, "identity"), false);
+    assert.equal(JsLeaf.identity, o.Item.identity);
+    assert.equal(JsLeaf.identity(7), 7);
+    assert.equal(JsLeaf.unit, 1);
+  });
+
+  test("rolls back a rejected prototype link and can retry on an existing instance", () => {
+    const o = require(
+      fileURLToPath(
+        new URL("../build/tests/test_ownership.node", import.meta.url),
+      ),
+    );
+    const target = {};
+    const originalBaseProto = Object.getPrototypeOf(o.Item.prototype);
+    let instance;
+    let originalCtorProto;
+    let recovered = false;
+    try {
+      o.registerLateItem(
+        target,
+        () => {
+          instance = new target.LateItem();
+          originalCtorProto = Object.getPrototypeOf(target.LateItem);
+          Object.setPrototypeOf(o.Item.prototype, target.LateItem.prototype);
+        },
+        () => {
+          assert.equal(
+            Object.getPrototypeOf(target.LateItem),
+            originalCtorProto,
+          );
+          assert.equal(instance instanceof o.Item, false);
+          assert.throws(() => o.read(instance), /expected Item/);
+          Object.setPrototypeOf(o.Item.prototype, originalBaseProto);
+          recovered = true;
+        },
+      );
+    } finally {
+      Object.setPrototypeOf(o.Item.prototype, originalBaseProto);
+    }
+    assert.ok(recovered);
+    assert.ok(instance instanceof o.Item);
+    assert.equal(instance.get(), 10);
+  });
+
   test("applies return policies and preserves holder ownership", () => {
     const o = require(
       fileURLToPath(

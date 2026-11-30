@@ -1499,6 +1499,41 @@ struct type_info {
   std::vector<std::shared_ptr<void>> accessors;
 };
 
+inline void link_class_prototypes(napi_env env, napi_ref child_ref, napi_ref base_ref) {
+  napi_value child, base, child_proto, base_proto, previous;
+  check(env, napi_get_reference_value(env, child_ref, &child));
+  check(env, napi_get_reference_value(env, base_ref, &base));
+  check(env, napi_get_named_property(env, child, "prototype", &child_proto));
+  check(env, napi_get_named_property(env, base, "prototype", &base_proto));
+  check(env, napi_get_prototype(env, child, &previous));
+
+  // Node-API has no prototype setter. A bound member can shadow __proto__.
+  napi_value global, reflect, setter;
+  check(env, napi_get_global(env, &global));
+  check(env, napi_get_named_property(env, global, "Reflect", &reflect));
+  check(env, napi_get_named_property(env, reflect, "setPrototypeOf", &setter));
+  auto set_prototype = [&](napi_value target, napi_value proto) {
+    napi_value args[] = {target, proto}, result;
+    check(env, napi_call_function(env, reflect, setter, 2, args, &result));
+    bool changed;
+    check(env, napi_get_value_bool(env, result, &changed));
+    if (!changed) throw type_error("anybind: cannot set the prototype of the derived class");
+  };
+  set_prototype(child, base);
+  try {
+    set_prototype(child_proto, base_proto);
+  } catch (...) {
+    // A frozen prototype or a throwing proxy must not leave static members inherited.
+    bool pending = false;
+    check(env, napi_is_exception_pending(env, &pending));
+    napi_value exception = nullptr;
+    if (pending) check(env, napi_get_and_clear_last_exception(env, &exception));
+    set_prototype(child, previous);
+    if (pending) check(env, napi_throw(env, exception));
+    throw;
+  }
+}
+
 /*
  * Per-napi_env registry stored via `napi_set_instance_data`, so loading the
  * same addon across worker threads or multiple contexts stays isolated and
@@ -1609,7 +1644,7 @@ class type_registry {
   }
 
   template <typename T, typename Base>
-  void set_base(type_info& child) {
+  void set_base(napi_env env, type_info& child) {
     static_assert(std::is_class_v<Base> && std::is_same_v<Base, intrinsic_t<Base>> &&
                       !std::is_same_v<T, Base> && std::is_convertible_v<T*, Base*>,
                   "anybind: expected a distinct, public, unambiguous base class");
@@ -1622,6 +1657,15 @@ class type_registry {
                                 return static_cast<const Base*>(static_cast<const T*>(p));
                               }});
     child.base = &parent;
+    try {
+      link_class_prototypes(env, child.export_ref, parent.export_ref);
+    } catch (...) {
+      child.base = nullptr;
+      auto edge = std::find_if(parent.derived.begin(), parent.derived.end(),
+                               [&](const auto& entry) { return entry.type == &child; });
+      parent.derived.erase(edge);
+      throw;
+    }
   }
 
   size_t size() const noexcept { return types_.size(); }
@@ -4077,10 +4121,11 @@ class class_ {
         index_(m.add_class(name, detail::type_id<T>(), std::is_same_v<Holder, std::shared_ptr<T>>,
                            make_constructor(m, signature, std::forward<Extra>(extra)...))) {}
 
-  /** Accept instances of T wherever the registered C++ base class is expected. */
+  /** Inherits the registered base's JS members and accepts T as that base in native calls. */
   template <typename Base>
   class_& base() {
-    module_ref_.registry_->template set_base<T, Base>(*module_ref_.entries_[index_].type);
+    module_ref_.registry_->template set_base<T, Base>(module_ref_.env(),
+                                                      *module_ref_.entries_[index_].type);
     return *this;
   }
 

@@ -130,13 +130,26 @@ as `m.def()`. To expose a zero-argument overload as well, add `.def(anybind::ini
 ### Passing instances
 
 Once a class is bound, functions, methods and constructors can take and return
-it. Parameters accept only instances of that class (including JS subclasses):
+it. Parameters accept instances of the class and its registered descendants,
+including JavaScript subclasses.
 
 | C++ parameter    | JavaScript argument   | Behaviour                             |
 | ---------------- | --------------------- | ------------------------------------- |
 | `T&`, `const T&` | an instance           | refers to the wrapped object, no copy |
 | `T`              | an instance           | a copy                                |
 | `T*`, `const T*` | an instance or `null` | `null` becomes `nullptr`              |
+
+Register the base class first, then call `.base<Base>()` on the derived binding.
+Here, `Shape` is a public, unambiguous base of `Circle`.
+
+```cpp
+anybind::class_<Shape>(m, "Shape").def("area", &Shape::area);
+anybind::class_<Circle>(m, "Circle").base<Shape>();
+```
+
+In JavaScript, `new Circle() instanceof Shape` is true. Instances inherit
+methods and accessors through `Shape.prototype`, and the constructor inherits
+static members from `Shape`. A derived binding can override an inherited member.
 
 ### Ownership and lifetime
 

@@ -74,6 +74,7 @@ struct napi_env__ {
   napi_value object_prototype = nullptr;
   napi_value array_prototype = nullptr;
   napi_value global = nullptr;
+  napi_value set_prototype_of = nullptr;
 
   napi_value make(napi_valuetype type) {
     values.emplace_back();
@@ -230,6 +231,11 @@ napi_env create_env() {
   env->object_prototype = env->make_object(nullptr);
   env->array_prototype = env->make_object(env->object_prototype);
   env->global = env->make_object(env->object_prototype);
+  napi_value reflect = env->make_object(env->object_prototype);
+  env->set_prototype_of = env->make(napi_function);
+  env->set_prototype_of->prototype = env->object_prototype;
+  set_own(reflect, "setPrototypeOf", env->set_prototype_of);
+  set_own(env->global, "Reflect", reflect);
   g_env = env;
   return env;
 }
@@ -652,10 +658,28 @@ napi_status NAPI_CDECL napi_create_function(napi_env env, const char*, size_t, n
                                             void*, napi_value* result) {
   ANYBIND_STUBGEN_CHECK_ARG(env, cb);
   ANYBIND_STUBGEN_CHECK_ARG(env, result);
-  // Functions are never called during stub generation, so the callback and its
-  // data are not kept; finalizers added for the data still run at teardown.
+  // Native callbacks are never invoked by the recorder. Their finalizers run at teardown.
   *result = env->make(napi_function);
   (*result)->prototype = env->object_prototype;
+  return ok(env);
+}
+
+napi_status NAPI_CDECL napi_call_function(napi_env env, napi_value recv, napi_value func,
+                                          size_t argc, const napi_value* argv, napi_value* result) {
+  ANYBIND_STUBGEN_CHECK_ARG(env, recv);
+  ANYBIND_STUBGEN_CHECK_ARG(env, func);
+  if (func != env->set_prototype_of)
+    return static_cast<napi_status>(anybind_stubgen_unsupported("napi_call_function"));
+  if (argc < 2 || !argv || !is_object_like(argv[0]) ||
+      !(is_object_like(argv[1]) || argv[1] == env->null)) {
+    napi_throw_type_error(env, nullptr, "invalid arguments to Reflect.setPrototypeOf");
+    return napi_pending_exception;
+  }
+  napi_value target = argv[0], proto = argv[1] == env->null ? nullptr : argv[1];
+  bool allowed = target != env->object_prototype || !proto;
+  for (napi_value p = proto; allowed && p; p = p->prototype) allowed = p != target;
+  if (allowed) target->prototype = proto;
+  if (result) *result = allowed ? env->true_value : env->false_value;
   return ok(env);
 }
 

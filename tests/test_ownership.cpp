@@ -2,9 +2,11 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
@@ -22,10 +24,15 @@ struct Item {
 /* A virtual base exercises pointer adjustment, including through a second binding edge. */
 struct DerivedItem : virtual Item {
   DerivedItem() : Item(6) {}
+  int doubled() const { return 2 * value; }
 };
 
 struct LeafItem : DerivedItem {
   LeafItem() : Item(8) {}
+};
+
+struct LateItem : Item {
+  LateItem() : Item(10) {}
 };
 
 std::atomic<int> parents_alive{0};
@@ -84,9 +91,29 @@ ANYBIND_MODULE(test_ownership, m) {
   using policy = anybind::return_value_policy;
 
   anybind::class_<Item>(m, "Item", anybind::init<int>{})
+      .def("get", &Item::get)
+      .def_static("identity", [](int n) { return n; })
+      .def_property_readonly_static("unit", [] { return 1; })
       .def_property("value", &Item::get, &Item::set);
-  anybind::class_<DerivedItem>(m, "DerivedItem").base<Item>();
+  anybind::class_<DerivedItem>(m, "DerivedItem").def("get", &DerivedItem::doubled).base<Item>();
   anybind::class_<LeafItem, std::shared_ptr<LeafItem>>(m, "LeafItem").base<DerivedItem>();
+  // The build-time recorder must expose the same inherited members during initialization.
+  anybind::object exports(m.env(), m.exports());
+  anybind::object leaf_ctor(m.env(), exports.get("LeafItem").raw());
+  if (!leaf_ctor.has("identity") || !leaf_ctor.get<anybind::object>("prototype").has("value"))
+    throw std::logic_error("missing inherited Item members");
+  m.def("registerLateItem", [](anybind::object target, const std::function<void()>& prepare,
+                               const std::function<void()>& recover) {
+    anybind::module_ bindings(target.env(), target.raw());
+    anybind::class_<LateItem> child(bindings, "LateItem");
+    prepare();
+    try {
+      child.base<Item>();
+    } catch (const anybind::type_error&) {
+      recover();
+      child.base<Item>();
+    }
+  });
   m.def("sameOwner", [](std::shared_ptr<LeafItem> leaf, std::shared_ptr<Item> base) {
     return !leaf.owner_before(base) && !base.owner_before(leaf);
   });
