@@ -149,6 +149,17 @@ ANYBIND_MODULE(test_stl, m) {
       "echoGroups",
       [](const std::unordered_map<std::string, std::vector<int>>& groups) { return groups; },
       "groups"_a);
+  // Integer keys <-> `Record<number, V>`, named by their decimal strings.
+  m.def("echoIntMap", [](const std::map<int, std::string>& names) { return names; }, "names"_a);
+  m.def(
+      "sumByteKeys",
+      [](const std::unordered_map<uint8_t, int>& counts) {
+        int total = 0;
+        for (const auto& [k, v] : counts) total += k * v;
+        return total;
+      },
+      "counts"_a);
+  m.def("unsafeKeys", [] { return std::map<int64_t, int>{{int64_t{1} << 53, 1}}; });
 
   // `std::variant` and `std::monostate` <-> union types.
   using SqlVal = std::variant<std::monostate, int, std::string>;

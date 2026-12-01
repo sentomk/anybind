@@ -83,7 +83,8 @@ with this?_ It ships only once every release criterion below is met.
        calls unsupported Node-API functions fails stub generation with a clear error.
 2. **Type system**
    - [x] `std::vector` / `std::array` ↔ `Array`, `std::optional` ↔ `T | undefined`,
-         `std::variant` ↔ union, `std::map` / plain structs ↔ objects, `std::string_view`
+         `std::variant` ↔ union, `std::map` (string or integer keys) / plain structs ↔
+         objects, `std::string_view`
    - [x] 64-bit integers ↔ `number` (safe range, so `size_t` results stay plain numbers and
          the `.d.ts` is the same on every platform); `anybind::bigint<T>` ↔ `bigint` for full
          precision

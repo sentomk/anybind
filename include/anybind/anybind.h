@@ -1357,8 +1357,85 @@ inline void define_own_property(napi_env env, napi_value obj, const char* key, n
   check(env, napi_define_properties(env, obj, 1, &desc));
 }
 
+template <typename K>
+inline constexpr bool integer_key_v =
+    std::is_integral_v<K> && !std::is_same_v<K, bool> && !std::is_same_v<K, char> &&
+    !std::is_same_v<K, wchar_t> && !std::is_same_v<K, char16_t> && !std::is_same_v<K, char32_t>
+#if defined(__cpp_char8_t)
+    && !std::is_same_v<K, char8_t>
+#endif
+    ;
+
+/* Converts map keys to and from the string property names of a JS object. */
+template <typename K, typename = void>
+struct map_key {
+  static_assert(sizeof(K) == 0,
+                "anybind: map keys must be std::string or an integer type other than bool and "
+                "character types");
+};
+
+template <>
+struct map_key<std::string> {
+  using ts = anybind::ts::string;
+  static std::string from_name(std::string name) { return name; }
+  static napi_value to_js(napi_env env, const std::string& key) {
+    napi_value out = nullptr;
+    check(env, napi_create_string_utf8(env, key.data(), key.size(), &out));
+    return out;
+  }
+};
+
+/*
+ * An integer key is the canonical decimal name JS gives it (`"7"`, `"-3"`; not `"07"` or
+ * `"-0"`), within the safe integer range like every number anybind converts.
+ */
+template <typename K>
+struct map_key<K, std::enable_if_t<integer_key_v<K>>> {
+  using ts = anybind::ts::number;
+
+  static K from_name(const std::string& name) {
+    constexpr uint64_t max_safe = 9007199254740991ULL;
+    const bool negative = !name.empty() && name[0] == '-';
+    const size_t first = negative ? 1 : 0;
+    const size_t digits = name.size() - first;
+    bool ok = digits > 0 && digits <= 16 && (digits == 1 || name[first] != '0');
+    uint64_t magnitude = 0;
+    for (size_t i = first; ok && i < name.size(); ++i) {
+      ok = name[i] >= '0' && name[i] <= '9';
+      magnitude = magnitude * 10 + static_cast<uint64_t>(name[i] - '0');
+    }
+    ok = ok && magnitude <= max_safe && !(negative && magnitude == 0);
+    if constexpr (std::is_signed_v<K>) {
+      const int64_t number =
+          negative ? -static_cast<int64_t>(magnitude) : static_cast<int64_t>(magnitude);
+      if (ok && number >= static_cast<int64_t>(std::numeric_limits<K>::min()) &&
+          number <= static_cast<int64_t>(std::numeric_limits<K>::max()))
+        return static_cast<K>(number);
+    } else {
+      if (ok && !negative && magnitude <= static_cast<uint64_t>(std::numeric_limits<K>::max()))
+        return static_cast<K>(magnitude);
+    }
+    throw type_error("expected an integer key in range of the C++ key type");
+  }
+
+  static napi_value to_js(napi_env env, K key) {
+    if constexpr (sizeof(K) >= 8) {
+      constexpr K max_safe = static_cast<K>(9007199254740991LL);
+      bool safe = key <= max_safe;
+      if constexpr (std::is_signed_v<K>) safe = safe && key >= -max_safe;
+      if (!safe)
+        throw std::range_error("64-bit map key is outside the safe JavaScript number range");
+    }
+    const std::string name = std::to_string(key);
+    napi_value out = nullptr;
+    check(env, napi_create_string_utf8(env, name.data(), name.size(), &out));
+    return out;
+  }
+};
+
 template <typename Map, typename V>
 Map map_from_js(napi_env env, napi_value value) {
+  using key_type = typename Map::key_type;
   using elem_t = intrinsic_t<V>;
   ANYBIND_DETAIL_NO_NESTED_VIEW(elem_t);
   expect_plain_object(env, value);
@@ -1373,15 +1450,16 @@ Map map_from_js(napi_env env, napi_value value) {
   for (uint32_t i = 0; i < len; ++i) {
     napi_value js_key = nullptr;
     check(env, napi_get_element(env, keys, i, &js_key));
-    std::string key = type_caster<std::string>::from_js(env, js_key);
+    std::string name = type_caster<std::string>::from_js(env, js_key);
     napi_value js_val = nullptr;
     check(env, napi_get_property(env, value, js_key, &js_val));
-    // Convert first so `key` is still intact for the error message.
-    elem_t elem = [&]() -> elem_t {
+    // Convert first so `name` is still intact for the error message.
+    auto [key, elem] = [&]() -> std::pair<key_type, elem_t> {
       try {
-        return type_caster<elem_t>::from_js(env, js_val);
+        key_type converted_key = map_key<key_type>::from_name(name);
+        return {std::move(converted_key), type_caster<elem_t>::from_js(env, js_val)};
       } catch (const type_error& e) {
-        throw type_error("property '" + key + "': " + e.what());
+        throw type_error("property '" + name + "': " + e.what());
       }
     }();
     result.emplace(std::move(key), std::move(elem));
@@ -1395,8 +1473,7 @@ napi_value map_to_js(napi_env env, Map&& value) {
   napi_value obj = nullptr;
   check(env, napi_create_object(env, &obj));
   for (auto& [k, v] : value) {
-    napi_value js_key = nullptr;
-    check(env, napi_create_string_utf8(env, k.data(), k.size(), &js_key));
+    napi_value js_key = map_key<typename intrinsic_t<Map>::key_type>::to_js(env, k);
     napi_value js_val = type_caster<elem_t>::to_js(env, forward_element<Map>(v));
     define_own_property(env, obj, js_key, js_val);
   }
@@ -1407,7 +1484,7 @@ template <typename Map>
 struct map_caster {
   using map_t = Map;
   using V = typename Map::mapped_type;
-  using ts = anybind::ts::record<anybind::ts::string, ts_of<V>>;
+  using ts = anybind::ts::record<typename map_key<typename Map::key_type>::ts, ts_of<V>>;
 
   static void validate_default(napi_env env, const Map& values) {
     if constexpr (has_default_validator<V>::value) {
@@ -1421,13 +1498,17 @@ struct map_caster {
   }
 };
 
-template <typename V, typename Compare, typename Alloc>
-struct type_caster<std::map<std::string, V, Compare, Alloc>>
-    : map_caster<std::map<std::string, V, Compare, Alloc>> {};
+template <typename K>
+inline constexpr bool map_key_v = std::is_same_v<K, std::string> || integer_key_v<K>;
 
-template <typename V, typename Hash, typename KeyEqual, typename Alloc>
-struct type_caster<std::unordered_map<std::string, V, Hash, KeyEqual, Alloc>>
-    : map_caster<std::unordered_map<std::string, V, Hash, KeyEqual, Alloc>> {};
+/* Maps with string or integer keys convert to and from plain JS objects. */
+template <typename K, typename V, typename Compare, typename Alloc>
+struct type_caster<std::map<K, V, Compare, Alloc>, std::enable_if_t<map_key_v<K>>>
+    : map_caster<std::map<K, V, Compare, Alloc>> {};
+
+template <typename K, typename V, typename Hash, typename KeyEqual, typename Alloc>
+struct type_caster<std::unordered_map<K, V, Hash, KeyEqual, Alloc>, std::enable_if_t<map_key_v<K>>>
+    : map_caster<std::unordered_map<K, V, Hash, KeyEqual, Alloc>> {};
 
 template <>
 struct type_caster<std::monostate> {

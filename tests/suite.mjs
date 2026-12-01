@@ -737,6 +737,32 @@ export function registerTests(test) {
       message: /argument 1 \(scores\): property 'bad': expected number/,
     });
 
+    // Integer keys use the decimal names JS gives them.
+    assert.deepEqual(stl.echoIntMap({ 2: "b", "-1": "a", 10: "c" }), {
+      2: "b",
+      10: "c",
+      "-1": "a",
+    });
+    assert.equal(stl.sumByteKeys({ 0: 5, 3: 2, 255: 1 }), 261);
+    for (const key of ["01", "1.5", "x", "-0", "", "1e3", "256", "-1"]) {
+      assert.throws(() => stl.sumByteKeys({ [key]: 1 }), {
+        name: "TypeError",
+        message: new RegExp(
+          `argument 1 \\(counts\\): property '${key.replace(".", "\\.")}': expected an integer key`,
+        ),
+      });
+    }
+    assert.throws(() => stl.echoIntMap({ 9007199254740992: "x" }), TypeError);
+    assert.throws(
+      () => stl.unsafeKeys(),
+      /outside the safe JavaScript number range/,
+    );
+    assert.ok(
+      stl.__anybind_dts__.includes(
+        "export function echoIntMap(names: Record<number, string>): Record<number, string>;\n",
+      ),
+    );
+
     // std::variant and std::monostate
     assert.equal(stl.describeVariant(null), "null");
     assert.equal(stl.describeVariant(42), "int:42");
