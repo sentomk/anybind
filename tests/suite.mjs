@@ -1693,13 +1693,19 @@ export function registerTests(test) {
         new URL("../build/tests/test_ownership.node", import.meta.url),
       ),
     );
-    for (const [child, base] of [
-      [o.DerivedItem, o.Item],
-      [o.LeafItem, o.DerivedItem],
+    // DerivedItem redeclares get(), so it extends the base without that member.
+    assert.ok(
+      o.__anybind_dts__.includes(
+        'declare const __anybind_DerivedItem_base: (new () => Omit<Item, "get">) & Omit<typeof Item, "prototype">;\n',
+      ),
+    );
+    for (const [child, base, heritage] of [
+      [o.DerivedItem, o.Item, "__anybind_DerivedItem_base"],
+      [o.LeafItem, o.DerivedItem, "DerivedItem"],
     ]) {
       assert.ok(
         o.__anybind_dts__.includes(
-          `export class ${child.name} extends ${base.name} {\n`,
+          `export class ${child.name} extends ${heritage} {\n`,
         ),
       );
       assert.equal(Object.getPrototypeOf(child), base);

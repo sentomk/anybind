@@ -151,8 +151,9 @@ In JavaScript, `new Circle() instanceof Shape` is true. Instances inherit
 methods and accessors through `Shape.prototype`, and the constructor inherits
 static members from `Shape`. A derived binding can override an inherited member.
 The generated TypeScript declaration uses `export class Circle extends Shape`.
-If a binding overrides a member, its signature must be compatible with the base
-declaration for TypeScript to accept the override.
+If the derived binding declares its own members, it extends `Shape` without
+those names, so an override may change their types, as C++ name hiding allows.
+`Circle` stays assignable to `Shape` while those members remain compatible.
 
 ### Ownership and lifetime
 

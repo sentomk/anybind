@@ -48,6 +48,12 @@ struct TwinItems : LeftItem, RightItem {
   DerivedItem& right() { return static_cast<RightItem&>(*this); }
 };
 
+/* C++ hides base members freely, even with types TypeScript would reject as overrides. */
+struct LabeledItem : Item {
+  LabeledItem() : Item(3) {}
+  std::string label() const { return "item"; }
+};
+
 /* Storage reused for a less derived object while JS still holds the old borrowed view. */
 struct PooledItem : Item {
   PooledItem() : Item(4) {}
@@ -118,6 +124,10 @@ ANYBIND_MODULE(test_ownership, m) {
       .def_property("value", &Item::get, &Item::set);
   anybind::class_<DerivedItem>(m, "DerivedItem").def("get", &DerivedItem::doubled).base<Item>();
   anybind::class_<LeafItem, std::shared_ptr<LeafItem>>(m, "LeafItem").base<DerivedItem>();
+  anybind::class_<LabeledItem>(m, "LabeledItem")
+      .def("get", &LabeledItem::label)
+      .def_static("identity", [](const std::string& s) { return s; })
+      .base<Item>();
   anybind::class_<PooledItem>(m, "PooledItem").def("pooled", &PooledItem::pooled).base<Item>();
   m.def("lendPooled", [] { return new (item_slot) PooledItem(); }, policy::reference);
   m.def(

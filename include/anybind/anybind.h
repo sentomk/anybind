@@ -4242,16 +4242,38 @@ class module_ {
     out += "type " + name + " = " + type + ";\n";
   }
 
+  /*
+   * TypeScript rejects a member that changes the type of an inherited one, but C++ hides base
+   * members freely. Extend the base without the names the derived class declares;
+   * compatible members still keep the derived class assignable to the base.
+   */
+  std::string render_heritage(std::string& out, const std::string& decl,
+                              const detail::type_info& base, const class_binding& cls) const {
+    std::string name, instance_keys, static_keys = "\"prototype\"";
+    detail::append_bound_placeholder(name, base.id);
+    for (const auto& member : cls.members) {
+      auto& keys = member.target == member_target::constructor ? static_keys : instance_keys;
+      if (!keys.empty()) keys += " | ";
+      detail::ts_append_quoted(keys, member.name);
+    }
+    if (cls.members.empty()) return " extends " + name;
+    const auto local = local_name_for(decl + "_base", true);
+    out += "declare const " + local + ": (new () => Omit<" + name + ", ";
+    out += (instance_keys.empty() ? "never" : instance_keys) + ">) & Omit<typeof " + name;
+    out += ", " + static_keys + ">;\n";
+    return " extends " + local;
+  }
+
   std::string render_dts() const {
     std::string out;
     for (const auto& e : entries_) {
       if (const auto* cls = std::get_if<class_binding>(&e.binding)) {
+        const auto heritage =
+            e.type->base
+                ? render_heritage(out, e.local.empty() ? e.name : e.local, *e.type->base, *cls)
+                : std::string();
         out += e.local.empty() ? "export class " + e.name : "declare class " + e.local;
-        if (e.type->base) {
-          out += " extends ";
-          detail::append_bound_placeholder(out, e.type->base->id);
-        }
-        out += " {\n";
+        out += heritage + " {\n";
         append_signatures(out, "  constructor", cls->constructors);
         for (const auto& member : cls->members) {
           std::string name;
