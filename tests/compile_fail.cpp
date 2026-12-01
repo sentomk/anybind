@@ -1,10 +1,11 @@
 /*
- * Each ANYBIND_CF_CASE 1..11 must fail to compile. Cases 1..6: converting JS
+ * Each ANYBIND_CF_CASE 1..12 must fail to compile. Cases 1..6: converting JS
  * into a std::string_view that is not a top-level parameter would dangle.
  * Case 7: borrowing from a temporary bound-class value. Case 8: an rvalue-reference
  * parameter of a bound class. Cases 9 and 10: a missing parent for a borrowed
  * view and an attempt to take unique ownership from JS. Case 11: an anybind::doc
- * after the arg specifications instead of directly after the callable.
+ * after the arg specifications instead of directly after the callable. Case 12: a
+ * callable bound as an instance method without taking the instance first.
  * Case 0 is the control: the same bindings with owning std::string compile.
  * Built on demand by tests/compile_fail.test.mjs (targets are EXCLUDE_FROM_ALL).
  */
@@ -25,6 +26,9 @@ using text_t = std::string_view;
 #endif
 
 struct Bound {};
+struct Text {
+  std::string value;
+};
 
 #if ANYBIND_CF_CASE == 0 || ANYBIND_CF_CASE == 5
 struct Holder {
@@ -45,6 +49,7 @@ ANYBIND_MODULE(compile_fail, m) {
   m.def("f7", [](Bound& b) -> Bound& { return b; });
   m.def("f8", [](const Bound&) {});
   m.def("f9", [](int x) { return x; }, anybind::doc("Returns x."), anybind::arg("x"));
+  anybind::class_<Text>(m, "Text").def("size", [](const Text& t) { return t.value.size(); });
 #elif ANYBIND_CF_CASE == 1
   m.def("f", [](std::vector<std::string_view> v) { return v.size() > 0; });
 #elif ANYBIND_CF_CASE == 2
@@ -70,7 +75,9 @@ ANYBIND_MODULE(compile_fail, m) {
   m.def("f", [](std::unique_ptr<Bound>) {});
 #elif ANYBIND_CF_CASE == 11
   m.def("f", [](int x) { return x; }, anybind::arg("x"), anybind::doc("Returns x."));
+#elif ANYBIND_CF_CASE == 12
+  anybind::class_<Text>(m, "Text").def("size", [](int x) { return x; });
 #else
-#error "ANYBIND_CF_CASE must be 0..11"
+#error "ANYBIND_CF_CASE must be 0..12"
 #endif
 }

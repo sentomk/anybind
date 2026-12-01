@@ -2085,6 +2085,73 @@ struct function_traits<R (C::*)(A...) noexcept> : function_traits<R (*)(A...)> {
 template <typename C, typename R, typename... A>
 struct function_traits<R (C::*)(A...) const noexcept> : function_traits<R (C::*)(A...) const> {};
 
+template <typename List>
+struct type_list_split {
+  using head = void;
+  using tail = type_list<>;
+};
+template <typename H, typename... T>
+struct type_list_split<type_list<H, T...>> {
+  using head = H;
+  using tail = type_list<T...>;
+};
+
+/* A receiver parameter: a reference or pointer to the instance a callable is bound on. */
+template <typename P>
+struct receiver_param {
+  static constexpr bool pointer = std::is_pointer_v<std::remove_cv_t<std::remove_reference_t<P>>>;
+  using target =
+      std::conditional_t<pointer,
+                         std::remove_pointer_t<std::remove_cv_t<std::remove_reference_t<P>>>,
+                         std::remove_reference_t<P>>;
+  static constexpr bool valid = pointer || std::is_lvalue_reference_v<P>;
+};
+
+/*
+ * The signature of a callable bound on `Owner` (void for a static callable), without the
+ * instance it receives. A member function receives it as `this`. Any other callable bound
+ * on a class receives it through its first parameter, a reference or pointer to `Owner` or
+ * one of its bases, whose constness decides whether a read-only instance is accepted.
+ */
+template <typename F, typename Owner,
+          bool Explicit = !std::is_void_v<Owner> && !std::is_member_function_pointer_v<F>>
+struct bound_traits : function_traits<F> {
+  static constexpr bool pointer_receiver = false;
+  static constexpr bool const_receiver = function_traits<F>::const_method;
+};
+
+template <typename F, typename Owner>
+struct bound_traits<F, Owner, true> {
+ private:
+  using all = function_traits<F>;
+  using split = type_list_split<typename all::args>;
+  using receiver = receiver_param<typename split::head>;
+  using target = std::remove_cv_t<typename receiver::target>;
+  static_assert(receiver::valid &&
+                    (std::is_same_v<target, Owner> || std::is_base_of_v<target, Owner>),
+                "anybind::class_: a callable bound as an instance member must take the instance as "
+                "its first parameter (T&, const T&, T* or const T*); use def_static otherwise");
+
+ public:
+  using return_type = typename all::return_type;
+  using args = typename split::tail;
+  template <size_t I>
+  using arg_type = typename all::template arg_type<I + 1>;
+  static constexpr size_t arity = all::arity > 0 ? all::arity - 1 : 0;
+  static constexpr bool pointer_receiver = receiver::pointer;
+  static constexpr bool const_receiver = std::is_const_v<typename receiver::target>;
+};
+
+/* Passes the instance the way the bound callable takes it: by reference, or by pointer. */
+template <typename Traits, typename This>
+decltype(auto) receiver_arg(This& self) {
+  if constexpr (Traits::pointer_receiver) {
+    return std::addressof(self);
+  } else {
+    return (self);
+  }
+}
+
 /* === Argument specs === */
 
 template <typename T>
@@ -2723,8 +2790,8 @@ struct property_accessors {
           throw type_error("anybind: static accessor is not a constructor");
         return property.template call<Write>(env, nullptr, argc, value);
       } else {
-        using This =
-            std::conditional_t<!Write && function_traits<Getter>::const_method, const Owner, Owner>;
+        using This = std::conditional_t<!Write && bound_traits<Getter, Owner>::const_receiver,
+                                        const Owner, Owner>;
         auto& instance = *unwrap_instance(env, self, type_id<Owner>()).template get<This>();
         return property.template call<Write>(env, self, argc, value, instance);
       }
@@ -2737,7 +2804,8 @@ struct property_accessors {
                   Receiver&... receiver) {
     if constexpr (Write) {
       if (!argc) throw type_error("anybind: property setter requires a value");
-      using A = typename function_traits<Setter>::template arg_type<0>;
+      using setter_traits = bound_traits<Setter, Owner>;
+      using A = typename setter_traits::template arg_type<0>;
       storage_t<A> stored = [&] {
         try {
           return type_caster<intrinsic_t<A>>::from_js(env, value);
@@ -2745,19 +2813,21 @@ struct property_accessors {
           throw type_error(name + ": " + e.what());
         }
       }();
-      (void)std::invoke(setter, receiver..., forward_arg<A>(stored));
+      (void)std::invoke(setter, receiver_arg<setter_traits>(receiver)..., forward_arg<A>(stored));
       napi_value undefined;
       check(env, napi_get_undefined(env, &undefined));
       return undefined;
     } else {
-      return invoke_to_js<Policy>(env, parent, getter, receiver...);
+      return invoke_to_js<Policy>(env, parent, getter,
+                                  receiver_arg<bound_traits<Getter, Owner>>(receiver)...);
     }
   }
 };
 
 template <typename F, typename Owner = void, typename Policy = return_value_policy::automatic_t>
 struct function_call {
-  using args = typename function_traits<F>::args;
+  using traits = bound_traits<F, Owner>;
+  using args = typename traits::args;
   F fn;
 
   template <typename... A>
@@ -2765,8 +2835,9 @@ struct function_call {
     if constexpr (std::is_void_v<Owner>) {
       return invoke_to_js<Policy>(env, nullptr, fn, std::forward<A>(values)...);
     } else {
-      using This = std::conditional_t<function_traits<F>::const_method, const Owner, Owner>;
-      return invoke_to_js<Policy>(env, receiver.self, fn, *receiver.native.template get<This>(),
+      using This = std::conditional_t<traits::const_receiver, const Owner, Owner>;
+      return invoke_to_js<Policy>(env, receiver.self, fn,
+                                  receiver_arg<traits>(*receiver.native.template get<This>()),
                                   std::forward<A>(values)...);
     }
   }
@@ -3958,11 +4029,12 @@ class module_ {
                       !std::is_void_v<Owner>,
                   "anybind: reference_internal requires an instance receiver");
     using F = std::decay_t<Func>;
-    using traits = detail::function_traits<F>;
+    using traits = detail::bound_traits<F, Owner>;
     auto ctx = ts_context();
     auto record = detail::make_overload<detail::function_call<F, Owner, Policy>>(
         typename traits::args{}, std::forward<Func>(f), ctx, std::forward<Extra>(extra)...);
-    if constexpr (!std::is_void_v<Owner>) record->requires_mutable_receiver = !traits::const_method;
+    if constexpr (!std::is_void_v<Owner>)
+      record->requires_mutable_receiver = !traits::const_receiver;
     record->signature += ": ";
     detail::ts_write_wrapped<detail::ts_of<typename traits::return_type>, detail::ts_dir::out, 0>(
         record->signature, ctx);
@@ -4284,12 +4356,13 @@ class module_ {
     static_assert(!std::is_same_v<Policy, return_value_policy::reference_internal_t> ||
                       !std::is_void_v<Owner>,
                   "anybind: reference_internal requires an instance receiver");
-    using G = detail::function_traits<Getter>;
     constexpr bool is_static = std::is_void_v<Owner>;
-    constexpr auto target = is_static ? member_target::constructor : member_target::prototype;
     static_assert(
-        is_static ? !std::is_member_pointer_v<Getter> : std::is_member_function_pointer_v<Getter>,
-        "anybind: only instance property getters take a member function pointer");
+        is_static ? !std::is_member_pointer_v<Getter> : !std::is_member_object_pointer_v<Getter>,
+        "anybind: a property getter must be a member function or a callable, and only instance "
+        "property getters take a member function pointer");
+    using G = detail::bound_traits<Getter, Owner>;
+    constexpr auto target = is_static ? member_target::constructor : member_target::prototype;
     static_assert(G::arity == 0 && !std::is_void_v<typename G::return_type>,
                   "anybind: a property getter must take no arguments and return a value");
     auto& entry = entries_[index];
@@ -4308,10 +4381,11 @@ class module_ {
         name,    nullptr, nullptr,           accessors::template invoke<false>,
         nullptr, nullptr, napi_configurable, nullptr};
     if constexpr (!std::is_same_v<Setter, decltype(nullptr)>) {
-      using S = detail::function_traits<Setter>;
       static_assert(
-          is_static ? !std::is_member_pointer_v<Setter> : std::is_member_function_pointer_v<Setter>,
-          "anybind: only instance property setters take a member function pointer");
+          is_static ? !std::is_member_pointer_v<Setter> : !std::is_member_object_pointer_v<Setter>,
+          "anybind: a property setter must be a member function or a callable, and only instance "
+          "property setters take a member function pointer");
+      using S = detail::bound_traits<Setter, Owner>;
       static_assert(S::arity == 1, "anybind: a property setter must take one argument");
       if constexpr (std::is_pointer_v<Setter> || std::is_member_pointer_v<Setter>) {
         if (!setter) throw std::invalid_argument("anybind: null property setter");
@@ -4528,18 +4602,26 @@ class class_ {
     return *this;
   }
 
-  /** Binds a member function on the prototype. Repeated names add overloads. */
+  /**
+   * Binds a method on the prototype. Repeated names add overloads. The method is a member
+   * function, or any callable that takes the instance first (`T&`, `const T&`, `T*` or
+   * `const T*`, or the same for a base class); a const instance parameter also accepts
+   * read-only instances.
+   */
   template <typename Method, typename... Extra>
   class_& def(const char* name, Method method, Extra&&... extra) {
     return def(name, method, doc(nullptr), std::forward<Extra>(extra)...);
   }
 
-  /** Binds a documented member function: the doc becomes the JSDoc summary of this overload. */
+  /** Binds a documented method: the doc becomes the JSDoc summary of this overload. */
   template <typename Method, typename... Extra>
   class_& def(const char* name, Method method, doc summary, Extra&&... extra) {
-    static_assert(std::is_member_function_pointer_v<Method>,
-                  "anybind::class_::def: expected a pointer to a member function");
-    if (!method) throw std::invalid_argument("anybind: null member function pointer");
+    static_assert(!std::is_member_object_pointer_v<Method>,
+                  "anybind::class_::def: expected a member function or a callable taking the "
+                  "instance first");
+    if constexpr (std::is_member_function_pointer_v<Method> || std::is_pointer_v<Method>) {
+      if (!method) throw std::invalid_argument("anybind: null method pointer");
+    }
     auto record = module_ref_.make_function<T>(method, std::forward<Extra>(extra)...);
     detail::jsdoc_prepend_summary(record->jsdoc, summary.text);
     module_ref_.add_method(index_, name, std::move(record));
@@ -4570,7 +4652,10 @@ class class_ {
     return *this;
   }
 
-  /** Binds a read-only prototype property to a zero-argument getter, optionally documented. */
+  /**
+   * Binds a read-only prototype property, optionally documented. The getter is a
+   * zero-argument member function or a callable that takes only the instance.
+   */
   template <typename Getter, typename Policy = return_value_policy::automatic_t,
             detail::enable_if_policy_t<Policy> = 0>
   class_& def_property_readonly(const char* name, Getter getter, Policy policy = {}) {
@@ -4584,7 +4669,10 @@ class class_ {
     return *this;
   }
 
-  /** Binds a prototype property to a getter and a single-argument setter, optionally documented. */
+  /**
+   * Binds a prototype property to a getter and a setter, optionally documented. Each is a
+   * member function or a callable that takes the instance first; the setter takes one value.
+   */
   template <typename Getter, typename Setter, typename Policy = return_value_policy::automatic_t,
             detail::enable_if_policy_t<Policy> = 0>
   class_& def_property(const char* name, Getter getter, Setter setter, Policy policy = {}) {
@@ -4595,8 +4683,8 @@ class class_ {
             detail::enable_if_policy_t<Policy> = 0>
   class_& def_property(const char* name, Getter getter, Setter setter, doc summary,
                        Policy policy = {}) {
-    static_assert(std::is_member_function_pointer_v<Setter>,
-                  "anybind::class_::def_property: expected a setter member function");
+    static_assert(!std::is_same_v<Setter, decltype(nullptr)>,
+                  "anybind::class_::def_property: expected a setter");
     module_ref_.add_property<T>(index_, name, getter, setter, policy, summary.text);
     return *this;
   }

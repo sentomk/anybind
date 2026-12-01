@@ -1736,6 +1736,50 @@ export function registerTests(test) {
     assert.equal(JsLeaf.unit, 1);
   });
 
+  test("binds callables that take the instance as their first parameter", () => {
+    const o = require(
+      fileURLToPath(
+        new URL("../build/tests/test_ownership.node", import.meta.url),
+      ),
+    );
+    const gauge = new o.Gauge();
+    assert.equal(gauge.bump(), 11);
+    assert.equal(gauge.bump(4), 15);
+    assert.equal(gauge.peek(), 15);
+    assert.equal(gauge.scaled(2), 30);
+    assert.equal(gauge.scaled("u"), "15u");
+    assert.equal(gauge.half, 7);
+    gauge.level = 3;
+    assert.equal(gauge.level, 3);
+    assert.equal(gauge.get(), 3);
+    assert.equal(o.read(gauge), 3);
+
+    // A const instance parameter accepts a read-only view; a mutable one does not.
+    const view = o.viewGauge(gauge);
+    assert.equal(view.peek(), 3);
+    assert.equal(view.scaled(2), 6);
+    assert.equal(view.half, 1);
+    assert.equal(view.level, 3);
+    assert.throws(() => view.bump(), /mutable instance/);
+    assert.throws(() => {
+      view.level = 1;
+    }, /mutable instance/);
+    assert.throws(() => o.Gauge.prototype.bump.call({}), TypeError);
+    assert.throws(() => o.Gauge.prototype.peek.call(new o.Item(1)), TypeError);
+
+    // The instance parameter is not part of the declared signature.
+    for (const line of [
+      "  bump(by?: number): number;\n",
+      "  peek(): number;\n",
+      "  scaled(factor: number): number;\n",
+      "  scaled(unit: string): string;\n",
+      "  readonly half: number;\n",
+      "  level: number;\n",
+    ]) {
+      assert.ok(o.__anybind_dts__.includes(line), line);
+    }
+  });
+
   test("rolls back a rejected prototype link and can retry on an existing instance", () => {
     const o = require(
       fileURLToPath(

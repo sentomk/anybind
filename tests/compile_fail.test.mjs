@@ -34,6 +34,11 @@ const cases = [
     "a misplaced anybind::doc",
     /must come directly after the bound callable/,
   ],
+  [
+    12,
+    "an instance callable without the instance parameter",
+    /must take the instance as its first parameter/,
+  ],
 ];
 
 function build(id) {

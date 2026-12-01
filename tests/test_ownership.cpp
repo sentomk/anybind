@@ -54,6 +54,12 @@ struct LabeledItem : Item {
   std::string label() const { return "item"; }
 };
 
+/* Bound only through callables that take the instance first, not member functions. */
+struct Gauge : Item {
+  Gauge() : Item(10) {}
+};
+int gauge_scaled(const Gauge* gauge, int factor) { return gauge->get() * factor; }
+
 /* Storage reused for a less derived object while JS still holds the old borrowed view. */
 struct PooledItem : Item {
   PooledItem() : Item(4) {}
@@ -165,6 +171,28 @@ ANYBIND_MODULE(test_ownership, m) {
   m.def("leafValue", [](const LeafItem& leaf) { return leaf.value; });
   m.def(
       "viewLeaf", [](const LeafItem& leaf) -> const LeafItem& { return leaf; }, policy::reference);
+  anybind::class_<Gauge>(m, "Gauge")
+      .def(
+          "bump",
+          [](Gauge& gauge, int by) {
+            gauge.set(gauge.get() + by);
+            return gauge.get();
+          },
+          "by"_a = 1)
+      .def("peek", [](const Item& base) { return base.get(); })
+      .def("scaled", &gauge_scaled, "factor"_a)
+      .def(
+          "scaled",
+          [](const Gauge& gauge, const std::string& unit) {
+            return std::to_string(gauge.get()) + unit;
+          },
+          "unit"_a)
+      .def_property_readonly("half", [](const Gauge& gauge) { return gauge.get() / 2; })
+      .def_property(
+          "level", [](const Gauge* gauge) { return gauge->get(); },
+          [](Gauge& gauge, int level) { gauge.set(level); })
+      .base<Item>();
+  m.def("viewGauge", [](const Gauge& gauge) -> const Gauge& { return gauge; }, policy::reference);
   anybind::class_<Parent>(m, "Parent")
       .def("child", &Parent::child, policy::reference_internal)
       .def("unretainedChild", &Parent::child, policy::reference)

@@ -100,6 +100,7 @@ with this?_ It ships only once every release criterion below is met.
          Constructors use the same argument conversion and overload selection as free functions.
    - [x] Matching build-time and runtime `.d.ts` class declarations with constructor overloads.
    - [x] Instance methods, including `const` methods and overloads, with TypeScript declarations.
+         Methods and property accessors can also be callables that take the instance first.
    - [x] Read-only and writable instance properties with getter and setter bindings.
          TypeScript declarations preserve distinct read and write types.
    - [x] Static methods and overloads, with TypeScript declarations.

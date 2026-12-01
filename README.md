@@ -101,6 +101,24 @@ Reading `counter.value` calls the getter and assigning `counter.value = 3` calls
 setter on that instance. A getter and setter with different JavaScript types generate
 separate TypeScript `get` and `set` declarations.
 
+A method or property accessor can also be a lambda or free function that takes the
+instance as its first parameter (`T&`, `const T&`, `T*` or `const T*`, or the same for a
+base class). This wraps C++ APIs that return results through out-parameters or take the
+object as an argument, without a subclass:
+
+```cpp
+anybind::class_<RE2>(m, "RE2", anybind::init<std::string>{})
+    .def("replace", [](const RE2& re, std::string text, const std::string& rewrite) {
+      RE2::Replace(&text, re, rewrite);
+      return text;
+    })
+    .def_property_readonly("groups", [](const RE2& re) { return re.NumberOfCapturingGroups(); });
+```
+
+The instance parameter is not part of the JavaScript signature: this declares
+`replace(arg0: string, arg1: string): string`. A `const` instance parameter, like a `const`
+member function, also accepts read-only instances.
+
 Read a static property on the constructor, for example `Counter.initialValue`.
 Use `def_property_readonly_static(name, getter)` for a read-only property or
 `def_property_static(name, getter, setter)` for a writable one. The getter takes
