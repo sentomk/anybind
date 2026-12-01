@@ -1433,15 +1433,43 @@ struct type_caster<std::variant<Ts...>> {
 
 /* === Per-environment type registry === */
 
-/* The JS wrapper always owns this record. Its native pointee may be borrowed. */
+/* Views of one native object can share a holder without sharing write access. */
+struct instance_holder {
+  virtual ~instance_holder() = default;
+  virtual std::shared_ptr<const void> shared_owner() const { return {}; }
+};
+
+template <typename Holder>
+struct typed_holder final : instance_holder {
+  explicit typed_holder(Holder value) : holder(std::move(value)) {}
+  std::shared_ptr<const void> shared_owner() const override {
+    if constexpr (std::is_same_v<Holder, std::shared_ptr<typename Holder::element_type>>) {
+      return holder;
+    } else {
+      return {};
+    }
+  }
+  Holder holder;
+};
+
+class instance_cache;
+struct type_info;
+struct wrapped_instance;
+using instance_key = std::pair<uintptr_t, uintptr_t>;
+using instance_table = std::multimap<instance_key, wrapped_instance*>;
+
 struct wrapped_instance {
   template <typename T>
   explicit wrapped_instance(T* p) : pointer(p), read_only(std::is_const_v<T>) {}
-  virtual ~wrapped_instance() = default;
-  virtual std::shared_ptr<const void> shared_owner() const { return {}; }
 
   const void* pointer;
   bool read_only;
+  std::shared_ptr<instance_holder> holder;
+  const type_info* type = nullptr;
+  instance_cache* cache = nullptr;
+  instance_table::iterator position;
+  napi_ref weak = nullptr;
+  std::vector<const wrapped_instance*> parents;
 };
 
 /* A view of the requested base subobject, retaining access to the original holder. */
@@ -1458,33 +1486,22 @@ struct instance_view {
 };
 
 template <typename Holder>
-struct held_instance final : wrapped_instance {
-  explicit held_instance(Holder value) : wrapped_instance(value.get()), holder(std::move(value)) {}
-  std::shared_ptr<const void> shared_owner() const override {
-    if constexpr (std::is_same_v<Holder, std::shared_ptr<typename Holder::element_type>>) {
-      return holder;
-    } else {
-      return {};
-    }
-  }
-  Holder holder;
-};
+std::unique_ptr<wrapped_instance> hold_instance(Holder value) {
+  auto view = std::make_unique<wrapped_instance>(value.get());
+  view->holder = std::make_shared<typed_holder<Holder>>(std::move(value));
+  return view;
+}
 
 template <typename T, typename D>
 std::unique_ptr<wrapped_instance> own_instance(std::unique_ptr<T, D> value, bool shared) {
-  if (shared)
-    return std::make_unique<held_instance<std::shared_ptr<T>>>(
-        std::shared_ptr<T>(std::move(value)));
-  return std::make_unique<held_instance<std::unique_ptr<T, D>>>(std::move(value));
+  if (shared) return hold_instance(std::shared_ptr<T>(std::move(value)));
+  return hold_instance(std::move(value));
 }
 
 struct type_info {
-  struct derived_type {
-    const type_info* type;
-    const void* (*to_base)(const void*);
-  };
   const type_info* base = nullptr;
-  std::vector<derived_type> derived;
+  const void* (*to_base)(const void*) = nullptr;
+  std::vector<const type_info*> derived;
   const void* id = nullptr;
   std::string name;
   std::string ts_alias;
@@ -1497,6 +1514,119 @@ struct type_info {
   bool enum_flags = false;
   // JS can retain an accessor function after its property is deleted.
   std::vector<std::shared_ptr<void>> accessors;
+
+  bool derives_from(const type_info& ancestor) const noexcept {
+    for (auto* current = this; current; current = current->base) {
+      if (current == &ancestor) return true;
+    }
+    return false;
+  }
+
+  const void* as_base(const void* pointer, const type_info& target) const noexcept {
+    auto* current = this;
+    while (current != &target) {
+      if (!current->base) return nullptr;
+      pointer = current->to_base(pointer);
+      current = current->base;
+    }
+    return pointer;
+  }
+};
+
+/* Index by root type and adjusted base address. Unrelated subobjects can share an address. */
+class instance_cache {
+  instance_table views_;
+
+  static instance_key root(const type_info& type, const void* pointer) noexcept {
+    auto* current = &type;
+    while (current->base) {
+      pointer = current->to_base(pointer);
+      current = current->base;
+    }
+    return {reinterpret_cast<uintptr_t>(current), reinterpret_cast<uintptr_t>(pointer)};
+  }
+
+ public:
+  void add(const type_info& type, wrapped_instance& view) {
+    view.position = views_.emplace(root(type, view.pointer), &view);
+    view.cache = this;
+    view.type = &type;
+  }
+
+  void remove(wrapped_instance& view) noexcept {
+    views_.erase(view.position);
+    view.cache = nullptr;
+  }
+
+  void forget(const type_info& type) noexcept {
+    for (auto it = views_.begin(); it != views_.end();) {
+      auto& view = *(it++)->second;
+      if (view.type == &type) remove(view);
+    }
+  }
+
+  ~instance_cache() {
+    for (const auto& entry : views_) entry.second->cache = nullptr;
+  }
+
+  /* A base can be declared after instances already exist. Rekey without allocating. */
+  void reindex(napi_env env, const type_info& branch) noexcept {
+    for (auto it = views_.begin(); it != views_.end();) {
+      auto pos = it++;
+      auto& view = *pos->second;
+      if (!view.type->derives_from(branch)) continue;
+      // A dead borrowed view can await finalization after its parent has been collected.
+      // Adjusting a virtual base pointer would then read freed native memory.
+      if (!view.holder) {
+        napi_value live = nullptr;
+        if (napi_get_reference_value(env, view.weak, &live) != napi_ok || !live) {
+          remove(view);
+          continue;
+        }
+      }
+      auto key = root(*view.type, view.pointer);
+      if (key == pos->first) continue;
+      auto node = views_.extract(pos);
+      node.key() = key;
+      view.position = views_.insert(std::move(node));
+    }
+  }
+
+  std::shared_ptr<instance_holder> owner(const type_info& type, const void* pointer) const {
+    // A cleared weak JS reference can still own the pointee until its finalizer runs.
+    const auto range = views_.equal_range(root(type, pointer));
+    for (auto it = range.first; it != range.second; ++it) {
+      auto& view = *it->second;
+      if (view.holder && (view.type->as_base(view.pointer, type) == pointer ||
+                          type.as_base(pointer, *view.type) == view.pointer))
+        return view.holder;
+    }
+    return {};
+  }
+
+  napi_value reuse(napi_env env, const type_info& type, wrapped_instance& incoming) {
+    const auto range = views_.equal_range(root(type, incoming.pointer));
+    if (!incoming.holder) incoming.holder = owner(type, incoming.pointer);
+    const auto shared = incoming.holder ? incoming.holder->shared_owner() : nullptr;
+    napi_value result = nullptr;
+    for (auto it = range.first; it != range.second; ++it) {
+      auto& view = *it->second;
+      napi_value wrapper = nullptr;
+      check(env, napi_get_reference_value(env, view.weak, &wrapper));
+      if (!wrapper) continue;
+      // Two subobjects of the same class can share a virtual root.
+      const bool matches = view.type->as_base(view.pointer, type) == incoming.pointer;
+      if (!matches && type.as_base(incoming.pointer, *view.type) != view.pointer) continue;
+      // A later ownership transfer also keeps pre-existing borrowed views alive.
+      if (!view.holder) view.holder = incoming.holder;
+      if (view.holder != incoming.holder) {
+        const auto other = view.holder->shared_owner();
+        if (!shared || !other || shared.owner_before(other) || other.owner_before(shared)) continue;
+      }
+      if (!result && matches && view.read_only == incoming.read_only) result = wrapper;
+    }
+    return result;
+  }
 };
 
 inline void link_class_prototypes(napi_env env, napi_ref child_ref, napi_ref base_ref) {
@@ -1623,6 +1753,7 @@ class type_registry {
 
   /* Roll back a type whose export could not be published. */
   void unregister_type(napi_env env, const type_info& info) noexcept {
+    instances.forget(info);
     if (info.export_ref) napi_delete_reference(env, info.export_ref);
     const auto id = info.id;
     types_.erase(id);
@@ -1652,10 +1783,23 @@ class type_registry {
 
   size_t size() const noexcept { return types_.size(); }
 
+  instance_cache instances;
+
+  napi_value parent_key(napi_env env) {
+    napi_value key;
+    if (parent_key_) {
+      check(env, napi_get_reference_value(env, parent_key_, &key));
+    } else {
+      check(env, napi_create_symbol(env, nullptr, &key));
+      check(env, napi_create_reference(env, key, 1, &parent_key_));
+    }
+    return key;
+  }
+
   /* A native instance waiting to be adopted by the next class construction. */
   struct pending_instance {
     napi_value token;
-    const napi_type_tag& tag;
+    const type_info& type;
     std::unique_ptr<wrapped_instance>& instance;
   };
   pending_instance* pending = nullptr;
@@ -1720,6 +1864,7 @@ class type_registry {
       }
     }
     types_.clear();
+    if (parent_key_) napi_delete_reference(env, parent_key_);
   }
 
   static void finalize(napi_env env, void* data, void*) noexcept {
@@ -1731,6 +1876,7 @@ class type_registry {
     delete reg;
   }
 
+  napi_ref parent_key_ = nullptr;
   uint64_t env_salt_;
   uint64_t next_tag_id_ = 0;
   std::unordered_map<const void*, std::unique_ptr<type_info>> types_;
@@ -2153,8 +2299,8 @@ inline instance_view find_instance(napi_env env, napi_value value, const type_in
     return {owner, owner->pointer};
   }
   for (const auto& child : type.derived) {
-    auto view = find_instance(env, value, *child.type);
-    if (view.owner) return {view.owner, child.to_base(view.pointer)};
+    auto view = find_instance(env, value, *child);
+    if (view.owner) return {view.owner, child->to_base(view.pointer)};
   }
   return {};
 }
@@ -2180,14 +2326,54 @@ inline instance_view unwrap_instance(napi_env env, napi_value self, const void* 
   return unwrap_tagged(env, self, class_id, "anybind: expected an instance of ", " as this");
 }
 
-inline void attach_instance(napi_env env, napi_value self, const napi_type_tag& tag,
+inline void attach_instance(napi_env env, napi_value self, const type_info& type,
                             std::unique_ptr<wrapped_instance>& instance) {
-  check(env, napi_type_tag_object(env, self, &tag));
-  check(env, napi_wrap(
-                 env, self, instance.get(),
-                 [](napi_env, void* data, void*) { delete static_cast<wrapped_instance*>(data); },
-                 nullptr, nullptr));
+  auto& reg = type_registry::get(env);
+  check(env, napi_type_tag_object(env, self, &type.tag));
+  // The container remains extensible even when JS freezes the wrapper.
+  napi_value parents;
+  check(env, napi_create_object(env, &parents));
+  napi_property_descriptor desc{nullptr, reg.parent_key(env), nullptr, nullptr, nullptr,
+                                parents, napi_default,        nullptr};
+  check(env, napi_define_properties(env, self, 1, &desc));
+  reg.instances.add(type, *instance);
+  auto status = napi_wrap(
+      env, self, instance.get(),
+      [](napi_env e, void* data, void*) {
+        std::unique_ptr<wrapped_instance> view(static_cast<wrapped_instance*>(data));
+        if (view->cache) view->cache->remove(*view);
+        if (e) napi_delete_reference(e, view->weak);
+      },
+      nullptr, &instance->weak);
+  if (status != napi_ok) {
+    reg.instances.remove(*instance);
+    check(env, status);
+  }
   instance.release();
+}
+
+inline void retain_parent(napi_env env, napi_value child, napi_value parent) {
+  bool same;
+  check(env, napi_strict_equals(env, child, parent, &same));
+  if (same) return;
+  void* native;
+  void* parent_native;
+  check(env, napi_unwrap(env, child, &native));
+  check(env, napi_unwrap(env, parent, &parent_native));
+  auto& parents = static_cast<wrapped_instance*>(native)->parents;
+  auto* owner = static_cast<wrapped_instance*>(parent_native);
+  if (std::find(parents.begin(), parents.end(), owner) != parents.end()) return;
+  napi_value bag, key;
+  check(env, napi_get_property(env, child, type_registry::get(env).parent_key(env), &bag));
+  check(env, napi_create_symbol(env, nullptr, &key));
+  napi_property_descriptor desc{nullptr, key,    nullptr,      nullptr,
+                                nullptr, parent, napi_default, nullptr};
+  parents.push_back(owner);
+  auto status = napi_define_properties(env, bag, 1, &desc);
+  if (status != napi_ok) {
+    parents.pop_back();
+    check(env, status);
+  }
 }
 
 template <typename T>
@@ -2206,23 +2392,20 @@ inline napi_value wrap_instance(napi_env env, const type_info& info,
                                 std::unique_ptr<wrapped_instance> instance,
                                 napi_value parent = nullptr) {
   auto& reg = type_registry::get(env);
+  if (auto existing = reg.instances.reuse(env, info, *instance)) {
+    if (parent) retain_parent(env, existing, parent);
+    return existing;
+  }
   napi_value ctor, token, result;
   check(env, napi_get_reference_value(env, info.export_ref, &ctor));
   check(env, napi_create_object(env, &token));
-  type_registry::pending_instance pending{token, info.tag, instance};
+  type_registry::pending_instance pending{token, info, instance};
   auto* previous = std::exchange(reg.pending, &pending);
   const auto status = napi_new_instance(env, ctor, 1, &token, &result);
   reg.pending = previous;
   check(env, status);
   if (instance) throw std::runtime_error("anybind: constructor did not adopt the native instance");
-  if (parent) {
-    // A JS-to-JS edge keeps the parent alive and lets GC collect parent/child cycles.
-    napi_value key;
-    check(env, napi_create_symbol(env, nullptr, &key));
-    napi_property_descriptor desc{nullptr, key,    nullptr,      nullptr,
-                                  nullptr, parent, napi_default, nullptr};
-    check(env, napi_define_properties(env, result, 1, &desc));
-  }
+  if (parent) retain_parent(env, result, parent);
   return result;
 }
 
@@ -2303,15 +2486,14 @@ struct type_caster<std::shared_ptr<T>, std::enable_if_t<is_bound_class_v<std::re
     check(env, napi_typeof(env, value, &kind));
     if (kind == napi_null) return {};
     const auto view = unwrap_tagged(env, value, type_id<U>(), "expected ", " or null");
-    auto owner = view.owner->shared_owner();
+    auto owner = view.owner->holder ? view.owner->holder->shared_owner() : nullptr;
     if (!owner) throw type_error("anybind: expected a shared_ptr-held instance");
     return std::shared_ptr<T>(owner, view.template get<T>());
   }
 
   static napi_value to_js(napi_env env, std::shared_ptr<T> value) {
     if (!value) return js_null(env);
-    return wrap_instance(env, bound_info<U>(env),
-                         std::make_unique<held_instance<std::shared_ptr<T>>>(std::move(value)));
+    return wrap_instance(env, bound_info<U>(env), hold_instance(std::move(value)));
   }
 };
 
@@ -2366,7 +2548,15 @@ napi_value convert_return(napi_env env, napi_value parent, R&& value) {
     if constexpr (std::is_same_v<Policy, P::automatic_t> ||
                   std::is_same_v<Policy, P::take_ownership_t>) {
       static_assert(pointer, "anybind: take_ownership requires a pointer return");
-      return wrap_new_instance(env, std::unique_ptr<Target>(ptr));
+      std::unique_ptr<Target> transfer(ptr);
+      const auto& info = bound_info<T>(env);
+      if (auto holder = type_registry::get(env).instances.owner(info, ptr)) {
+        transfer.release();
+        auto view = std::make_unique<wrapped_instance>(ptr);
+        view->holder = std::move(holder);
+        return wrap_instance(env, info, std::move(view));
+      }
+      return wrap_instance(env, info, own_instance(std::move(transfer), info.shared_holder));
     } else if constexpr (std::is_same_v<Policy, P::copy_t>) {
       return wrap_new_instance(env, std::make_unique<T>(*ptr));
     } else if constexpr (std::is_same_v<Policy, P::move_t>) {
@@ -2491,7 +2681,7 @@ struct constructor_call {
     if (!info) throw std::runtime_error("anybind: class is not registered in this environment");
     auto instance =
         own_instance(std::make_unique<T>(std::forward<Values>(values)...), info->shared_holder);
-    attach_instance(env, self, info->tag, instance);
+    attach_instance(env, self, *info, instance);
     return self;
   }
 };
@@ -2660,7 +2850,7 @@ struct overload_set {
         bool adopting = false;
         if (argc == 1) check(env, napi_strict_equals(env, arg, reg->pending->token, &adopting));
         if (adopting) {
-          attach_instance(env, self, reg->pending->tag, reg->pending->instance);
+          attach_instance(env, self, reg->pending->type, reg->pending->instance);
           return self;
         }
       }
@@ -3824,18 +4014,21 @@ class module_ {
     auto& parent = registry_->registered_base(detail::type_id<Base>());
     auto& child = *entries_[index].type;
     if (child.base) throw std::invalid_argument("anybind: class already has a registered base");
-    parent.derived.push_back({&child, [](const void* p) -> const void* {
-                                return static_cast<const Base*>(static_cast<const T*>(p));
-                              }});
+    parent.derived.push_back(&child);
+    child.to_base = [](const void* p) -> const void* {
+      return static_cast<const Base*>(static_cast<const T*>(p));
+    };
     child.base = &parent;
+    registry_->instances.reindex(env_, child);
     try {
       auto declarations = render_dts();
       detail::link_class_prototypes(env_, child.export_ref, parent.export_ref);
       dts_.swap(declarations);
     } catch (...) {
       child.base = nullptr;
-      auto edge = std::find_if(parent.derived.begin(), parent.derived.end(),
-                               [&](const auto& entry) { return entry.type == &child; });
+      child.to_base = nullptr;
+      registry_->instances.reindex(env_, child);
+      auto edge = std::find(parent.derived.begin(), parent.derived.end(), &child);
       parent.derived.erase(edge);
       throw;
     }

@@ -1766,6 +1766,50 @@ export function registerTests(test) {
     assert.ok(recovered);
     assert.ok(instance instanceof o.Item);
     assert.equal(instance.get(), 10);
+    assert.equal(o.borrow(instance), instance);
+  });
+
+  test("preserves native object identity across compatible returns", () => {
+    const o = require(
+      fileURLToPath(
+        new URL("../build/tests/test_ownership.node", import.meta.url),
+      ),
+    );
+    class JsLeaf extends o.LeafItem {}
+    const leaf = new JsLeaf();
+    const map = new Map([[leaf, "leaf"]]);
+    assert.equal(map.get(o.borrow(leaf)), "leaf");
+    assert.equal(o.sharedItem(leaf), leaf);
+    assert.equal(o.returnOwnedItem(leaf), leaf);
+    const [first, second] = o.itemPointers(leaf);
+    assert.equal(first, leaf);
+    assert.equal(second, leaf);
+    const readOnly = o.viewLeaf(leaf);
+    assert.equal(o.viewLeaf(leaf), readOnly);
+    assert.notEqual(readOnly, leaf);
+    assert.throws(() => o.change(readOnly), /mutable instance/);
+    assert.notEqual(o.copy(leaf), leaf);
+    assert.notEqual(o.borrow(new o.Item(8)), leaf);
+
+    const twins = new o.TwinItems();
+    assert.notEqual(twins.left(), twins.right());
+    assert.equal(twins.left(), twins.left());
+    assert.equal(twins.right(), twins.right());
+
+    const borrowed = o.lendItem();
+    assert.equal(o.lendItem(), borrowed);
+    assert.equal(o.takeItem(), borrowed);
+    assert.equal(o.takeItem(), null);
+    assert.equal(borrowed.value, 24);
+
+    const shared = new o.Shared(9);
+    assert.equal(shared.share(), shared);
+    assert.equal(o.alias(shared), shared);
+    assert.equal(o.constAlias(shared), o.constAlias(shared));
+    const other = o.otherOwner(shared);
+    assert.notEqual(other, shared);
+    assert.equal(o.alias(other), other);
+    assert.equal(other.share(), shared);
   });
 
   test("applies return policies and preserves holder ownership", () => {

@@ -21,7 +21,11 @@ async function collectUntil(predicate) {
 
 function childOfTemporary() {
   const parent = new ownership.Parent();
-  const child = parent.child();
+  const child = Object.freeze(parent.unretainedChild());
+  assert.equal(parent.child(), child);
+  assert.equal(parent.child(), child);
+  const second = new ownership.Parent();
+  assert.equal(second.keep(child), child);
   parent.keptChild = child;
   return child;
 }
@@ -45,16 +49,28 @@ if (isMainThread) {
   ownership.allocate(7);
   ownership.adopt(8);
   ownership.custom();
-  ownership.saveShared(new ownership.Shared(42));
+  assert.equal(ownership.lendItem(), ownership.takeItem());
+  let collected = false;
+  const finalizers = new FinalizationRegistry(() => {
+    collected = true;
+  });
+  let shared = new ownership.Shared(42);
+  ownership.saveShared(shared);
+  finalizers.register(shared, 0);
+  shared = null;
   await collectUntil(
-    () => ownership.uniqueAlive() === 0 && ownership.customDeletions() === 1,
+    () => ownership.uniqueAlive() === 0 && ownership.customDeletions() === 2,
   );
-  assert.equal(ownership.parentsAlive(), 1);
+  assert.equal(ownership.parentsAlive(), 2);
   assert.equal(child.value, 7);
+  await collectUntil(() => collected);
   assert.equal(ownership.savedShared().value, 42);
+  assert.equal(ownership.savedShared(), ownership.savedShared());
   ownership.saveShared(null);
   child = null;
   await collectUntil(() => ownership.parentsAlive() === 0);
+  const local = ownership.staticItem();
+  local.onlyMain = true;
   const worker = new Worker(new URL(import.meta.url), { execArgv: [] });
   await new Promise((resolve, reject) => {
     worker.once("error", reject);
@@ -66,13 +82,16 @@ if (isMainThread) {
   });
   assert.equal(ownership.parentsAlive(), 0);
   assert.equal(ownership.uniqueAlive(), 0);
-  assert.equal(ownership.customDeletions(), 2);
+  assert.equal(ownership.customDeletions(), 3);
   assert.equal(classes.created(), 4);
   assert.equal(classes.destroyed(), 3);
+  assert.equal(ownership.staticItem(), local);
   assert.equal(id.call(kept), 1);
   set.call(kept, 9);
   assert.equal(get.call(kept), 9);
 } else {
+  assert.equal(ownership.staticItem().onlyMain, undefined);
+  assert.equal(ownership.staticItem(), ownership.staticItem());
   // Keep both wrappers reachable until the worker environment is destroyed.
   globalThis.owners = [
     childOfTemporary(),

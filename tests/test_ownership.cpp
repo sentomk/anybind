@@ -35,6 +35,18 @@ struct LateItem : Item {
   LateItem() : Item(10) {}
 };
 
+struct LeftItem : DerivedItem {
+  LeftItem() : Item(5) {}
+};
+struct RightItem : DerivedItem {
+  RightItem() : Item(5) {}
+};
+struct TwinItems : LeftItem, RightItem {
+  TwinItems() : Item(5) {}
+  DerivedItem& left() { return static_cast<LeftItem&>(*this); }
+  DerivedItem& right() { return static_cast<RightItem&>(*this); }
+};
+
 std::atomic<int> parents_alive{0};
 std::atomic<int> custom_deletions{0};
 struct Parent {
@@ -42,6 +54,7 @@ struct Parent {
   ~Parent() { --parents_alive; }
   Parent(const Parent&) = delete;
   Item& child() { return item; }
+  Item& keep(Item& other) { return other; }
   const Item* view() const { return &item; }
   Item item{7};
 };
@@ -97,6 +110,9 @@ ANYBIND_MODULE(test_ownership, m) {
       .def_property("value", &Item::get, &Item::set);
   anybind::class_<DerivedItem>(m, "DerivedItem").def("get", &DerivedItem::doubled).base<Item>();
   anybind::class_<LeafItem, std::shared_ptr<LeafItem>>(m, "LeafItem").base<DerivedItem>();
+  anybind::class_<TwinItems>(m, "TwinItems")
+      .def("left", &TwinItems::left, policy::reference_internal)
+      .def("right", &TwinItems::right, policy::reference_internal);
   // The build-time recorder must expose the same inherited members during initialization.
   anybind::object exports(m.env(), m.exports());
   anybind::object leaf_ctor(m.env(), exports.get("LeafItem").raw());
@@ -124,6 +140,8 @@ ANYBIND_MODULE(test_ownership, m) {
       "viewLeaf", [](const LeafItem& leaf) -> const LeafItem& { return leaf; }, policy::reference);
   anybind::class_<Parent>(m, "Parent")
       .def("child", &Parent::child, policy::reference_internal)
+      .def("unretainedChild", &Parent::child, policy::reference)
+      .def("keep", &Parent::keep, policy::reference_internal)
       .def_property_readonly("view", &Parent::view, policy::reference_internal);
   anybind::class_<Unique, std::unique_ptr<Unique>>(m, "Unique", anybind::init<int>{})
       .def("get", &Unique::get);
@@ -145,6 +163,24 @@ ANYBIND_MODULE(test_ownership, m) {
   });
   m.def("custom", [] { return std::unique_ptr<Item, Cleanup>(new Item(9)); });
   m.def("borrow", [](Item& i) -> Item& { return i; }, policy::reference);
+  m.def("itemPointers", [](Item* i) { return std::vector<Item*>{i, i}; });
+  m.def("returnOwnedItem", [](Item* i) { return i; }, policy::take_ownership);
+  m.def(
+      "staticItem",
+      []() -> const Item& {
+        static const Item item(3);
+        return item;
+      },
+      policy::reference);
+  auto& pending = anybind::env_data<std::unique_ptr<Item, Cleanup>>(m.env());
+  m.def(
+      "lendItem",
+      [&pending] {
+        if (!pending) pending.reset(new Item(24));
+        return pending.get();
+      },
+      policy::reference);
+  m.def("takeItem", [&pending] { return std::move(pending); });
   m.def("copy", [](Item* i) { return i; }, policy::copy);
   m.def("read", [](const Item& i) { return i.get(); });
   m.def("change", [](Item& i) { i.set(77); });
@@ -155,6 +191,9 @@ ANYBIND_MODULE(test_ownership, m) {
   m.def("inspect", [](Item&) { return false; });
   m.def("inspect", [](const Item&) { return true; });
   m.def("alias", [](std::shared_ptr<Shared> item) { return item; }, "item"_a);
+  m.def("otherOwner", [](std::shared_ptr<Shared> item) {
+    return std::shared_ptr<Shared>(std::make_shared<std::shared_ptr<Shared>>(item), item.get());
+  });
   m.def("constAlias", [](std::shared_ptr<const Shared> item) { return item; });
   m.def("allocateShared", [] { return new Shared(12); });
   m.def("sharedItem", [](std::shared_ptr<Item> item) { return item; });

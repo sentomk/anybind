@@ -171,7 +171,17 @@ Null pointers and empty smart pointers become JS `null`, with type `T | null`.
 Transfer a fresh allocation only once. JS deletes it when the wrapper is collected.
 For a direct pointer return, `return_value_policy::take_ownership` spells out the default.
 Use `copy` for an independent copy and `move` to move the pointee into a new wrapper.
-Repeated conversions can produce distinct JS wrappers.
+
+While a JS wrapper is live, returning the same native object with compatible
+access and ownership reuses it. For example, a method that returns `*this` by
+`reference` returns the receiver itself, including for JS subclasses. A return
+through a registered C++ base can reuse a derived wrapper. The cache is weak
+and local to each environment.
+
+Read-only and writable views have separate identities. A return that needs a
+more derived class than an existing wrapper, or a `shared_ptr` with a different
+control block, also gets its own wrapper. Copies and moves into fresh native
+objects have independent identities.
 
 ```cpp
 using policy = anybind::return_value_policy;

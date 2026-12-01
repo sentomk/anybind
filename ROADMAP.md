@@ -120,7 +120,9 @@ with this?_ It ships only once every release criterion below is met.
          and `std::unique_ptr` / `std::shared_ptr` holders. The default follows pybind11/nanobind's "automatic": a
          returned raw pointer is owned by JS, an lvalue reference is copied, an rvalue
          is moved.
-   - [ ] Object identity: the same C++ object always maps to the same JS object
+   - [x] Object identity: reuse live JS wrappers for the same native instance across compatible
+         pointer, reference and holder returns, including registered base classes. Read-only
+         views and distinct shared ownership control blocks keep their own identities.
    - [ ] Doc strings in the generated `.d.ts` as JSDoc: `anybind::doc("...")` on `def` and
          `class_`, `"x"_a.doc("...")` for parameters. C++ comments cannot be carried over
          by the library itself: the preprocessor strips them before anybind's code sees
