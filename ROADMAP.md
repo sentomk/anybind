@@ -159,7 +159,10 @@ Not tied to a version: these are candidates after 0.1, and the list will change.
 
 - [ ] `anybind` CLI: cross-platform prebuilds, per-platform npm packages, GitHub Actions
       templates
-- [ ] React Native (Node-API for Hermes)
+- [ ] Mobile and cross-platform UI hosts, none of them in 0.1:
+  - HarmonyOS ArkTS native modules, with a HarmonyOS demo
+  - React Native (Node-API for Hermes)
+  - Lynx
 - [ ] C++20 coroutines ↔ `Promise`
 - [ ] Multiple inheritance in `class_`
 - [ ] Sharing bound types between separate anybind addons
@@ -167,9 +170,3 @@ Not tied to a version: these are candidates after 0.1, and the list will change.
 - [ ] Finer-grained ownership and lifetime control
 - [ ] Optional: extract C++ doc comments into `anybind::doc` strings with an external
       source-parsing tool (libclang or Doxygen XML), if there is demand
-
-## Open questions
-
-- **HarmonyOS ArkTS: 0.1 or later?** Worth pulling into 0.1 (with a HarmonyOS demo) if the
-  launch targets the Chinese and HarmonyOS developer community, where there is likely no
-  comparable tool yet. The cost is more 0.1 work and a more complex CI.
