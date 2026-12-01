@@ -29,6 +29,11 @@ const cases = [
   ],
   [9, "reference_internal without a receiver", /requires an instance receiver/],
   [10, "consuming unique ownership from JS", /unique_ptr cannot be taken/],
+  [
+    11,
+    "a misplaced anybind::doc",
+    /must come directly after the bound callable/,
+  ],
 ];
 
 function build(id) {

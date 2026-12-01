@@ -249,6 +249,35 @@ enum class Perm : uint32_t { Read = 1, Write = 2 };
 anybind::enum_<Perm>(m, "Perm", anybind::flags).value("Read", Perm::Read).value("Write", Perm::Write);
 ```
 
+## Documentation comments
+
+Pass `anybind::doc("...")` directly after a bound callable, constructor signature,
+property accessors or class name, and `"x"_a.doc("...")` for a parameter. They become
+JSDoc comments in the generated `.d.ts`, so editors show them on hover:
+
+```cpp
+using namespace anybind::literals;
+
+m.def("clamp", &clamp, anybind::doc("Limits a value to a range."),
+      "value"_a, "max"_a.doc("Upper bound, inclusive.") = 1.0);
+
+anybind::class_<Counter>(m, "Counter", anybind::doc("Counts steps."))
+    .def("add", &Counter::add, anybind::doc("Adds a step."))
+    .def_property_readonly("value", &Counter::value, anybind::doc("Current count."));
+```
+
+```ts
+/**
+ * Limits a value to a range.
+ *
+ * @param max Upper bound, inclusive.
+ */
+export function clamp(value: number, max?: number): number;
+```
+
+Each overload keeps its own comment. C++ comments are not carried over: the
+preprocessor removes them before anybind sees the bindings.
+
 ## Design goals
 
 - **Any runtime.** Uses only the ABI-stable Node-API C interface. No V8 internals, no

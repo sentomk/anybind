@@ -123,7 +123,7 @@ with this?_ It ships only once every release criterion below is met.
    - [x] Object identity: reuse live JS wrappers for the same native instance across compatible
          pointer, reference and holder returns, including registered base classes. Read-only
          views and distinct shared ownership control blocks keep their own identities.
-   - [ ] Doc strings in the generated `.d.ts` as JSDoc: `anybind::doc("...")` on `def` and
+   - [x] Doc strings in the generated `.d.ts` as JSDoc: `anybind::doc("...")` on `def` and
          `class_`, `"x"_a.doc("...")` for parameters. C++ comments cannot be carried over
          by the library itself: the preprocessor strips them before anybind's code sees
          anything, and matching them to bindings needs a separate source-parsing tool

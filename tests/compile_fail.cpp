@@ -1,9 +1,10 @@
 /*
- * Each ANYBIND_CF_CASE 1..10 must fail to compile. Cases 1..6: converting JS
+ * Each ANYBIND_CF_CASE 1..11 must fail to compile. Cases 1..6: converting JS
  * into a std::string_view that is not a top-level parameter would dangle.
  * Case 7: borrowing from a temporary bound-class value. Case 8: an rvalue-reference
  * parameter of a bound class. Cases 9 and 10: a missing parent for a borrowed
- * view and an attempt to take unique ownership from JS.
+ * view and an attempt to take unique ownership from JS. Case 11: an anybind::doc
+ * after the arg specifications instead of directly after the callable.
  * Case 0 is the control: the same bindings with owning std::string compile.
  * Built on demand by tests/compile_fail.test.mjs (targets are EXCLUDE_FROM_ALL).
  */
@@ -43,6 +44,7 @@ ANYBIND_MODULE(compile_fail, m) {
   anybind::class_<Bound>(m, "Bound");
   m.def("f7", [](Bound& b) -> Bound& { return b; });
   m.def("f8", [](const Bound&) {});
+  m.def("f9", [](int x) { return x; }, anybind::doc("Returns x."), anybind::arg("x"));
 #elif ANYBIND_CF_CASE == 1
   m.def("f", [](std::vector<std::string_view> v) { return v.size() > 0; });
 #elif ANYBIND_CF_CASE == 2
@@ -66,7 +68,9 @@ ANYBIND_MODULE(compile_fail, m) {
       "f", [](Bound& b) -> Bound& { return b; }, anybind::return_value_policy::reference_internal);
 #elif ANYBIND_CF_CASE == 10
   m.def("f", [](std::unique_ptr<Bound>) {});
+#elif ANYBIND_CF_CASE == 11
+  m.def("f", [](int x) { return x; }, anybind::arg("x"), anybind::doc("Returns x."));
 #else
-#error "ANYBIND_CF_CASE must be 0..10"
+#error "ANYBIND_CF_CASE must be 0..11"
 #endif
 }

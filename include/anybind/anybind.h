@@ -73,22 +73,43 @@ class type_error : public std::exception {
   std::string message_;
 };
 
+/**
+ * Documentation for a binding, emitted as a JSDoc comment in the generated `.d.ts`.
+ * Pass it directly after the bound callable (`m.def("f", f, anybind::doc("..."))`),
+ * constructor signature, property accessors, or class name.
+ */
+struct doc {
+  const char* text;
+
+  constexpr explicit doc(const char* text) : text(text) {}
+};
+
 /** Named argument paired with a default value (created via `arg("x") = value`). */
 template <typename T>
 struct arg_v {
   const char* name;
   T value;
+  const char* description = nullptr;
 };
 
 /** Names a function parameter in `module_::def`, optionally with a default value. */
 struct arg {
   const char* name;
+  /* Text of the parameter's `@param` tag, set with `doc()`. */
+  const char* description = nullptr;
 
   constexpr explicit arg(const char* name) : name(name) {}
 
+  /** Documents the parameter with a JSDoc `@param` tag: `"x"_a.doc("...") = 1`. */
+  constexpr arg doc(const char* text) const {
+    arg documented = *this;
+    documented.description = text;
+    return documented;
+  }
+
   template <typename T>
   arg_v<std::decay_t<T>> operator=(T&& value) const {
-    return arg_v<std::decay_t<T>>{name, std::forward<T>(value)};
+    return arg_v<std::decay_t<T>>{name, std::forward<T>(value), description};
   }
 };
 
@@ -911,6 +932,54 @@ struct ts_prec<anybind::ts::function<R(Args...)>> : std::integral_constant<int, 
 template <typename... Ts>
 struct ts_prec<anybind::ts::union_<Ts...>>
     : std::integral_constant<int, (sizeof...(Ts) > 1 ? 1 : 2)> {};
+
+/*
+ * Appends documentation text to a JSDoc comment body, whose lines are separated by '\n'.
+ * Line endings are normalized and `*\/` is escaped so the text cannot close the comment.
+ */
+inline void jsdoc_append(std::string& body, std::string_view text) {
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    if (c == '\r') {
+      if (i + 1 < text.size() && text[i + 1] == '\n') continue;
+      body += '\n';
+      continue;
+    }
+    body += c;
+    if (c == '*' && i + 1 < text.size() && text[i + 1] == '/') body += '\\';
+  }
+  while (!body.empty() && (body.back() == '\n' || body.back() == ' ' || body.back() == '\t'))
+    body.pop_back();
+}
+
+/* Puts a summary in front of the `@param` tags already in a JSDoc comment body. */
+inline void jsdoc_prepend_summary(std::string& body, const char* summary) {
+  std::string text;
+  if (summary) jsdoc_append(text, summary);
+  if (text.empty()) return;
+  if (!body.empty()) text += "\n\n" + body;
+  body = std::move(text);
+}
+
+/* Writes a JSDoc comment with the given body, or nothing for an empty body. */
+inline void append_jsdoc(std::string& out, std::string_view indent, std::string_view body) {
+  if (body.empty()) return;
+  out += indent;
+  out += "/**\n";
+  for (size_t start = 0;;) {
+    const size_t end = body.find('\n', start);
+    auto line = body.substr(start, end == std::string_view::npos ? end : end - start);
+    while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.remove_suffix(1);
+    out += indent;
+    out += line.empty() ? " *" : " * ";
+    out += line;
+    out += '\n';
+    if (end == std::string_view::npos) break;
+    start = end + 1;
+  }
+  out += indent;
+  out += " */\n";
+}
 
 inline void ts_append_quoted(std::string& out, std::string_view s) {
   out += '"';
@@ -2025,11 +2094,22 @@ struct is_arg<arg> : std::true_type {};
 template <typename T>
 struct is_arg<arg_v<T>> : std::true_type {};
 
+template <typename Policy>
+using enable_if_policy_t =
+    std::enable_if_t<std::is_base_of_v<return_value_policy::tag, Policy>, int>;
+
+/* Lets a misplaced `anybind::doc` reach the static_assert that explains where it goes. */
+template <typename T>
+struct is_arg_or_doc : std::bool_constant<is_arg<T>::value || std::is_same_v<T, doc>> {};
+
 template <typename T>
 struct arg_slot {
   std::string name;
   std::optional<T> default_value;
+  std::string description;
 };
+
+inline std::string text_or_empty(const char* text) { return text ? text : ""; }
 
 /*
  * Whether arithmetic value `v` survives conversion to `T` without being
@@ -2102,7 +2182,7 @@ void check_default_value([[maybe_unused]] const char* name, [[maybe_unused]] con
 
 template <typename A>
 arg_slot<storage_t<A>> make_arg_slot(const arg& a) {
-  return arg_slot<storage_t<A>>{a.name ? a.name : "", std::nullopt};
+  return arg_slot<storage_t<A>>{text_or_empty(a.name), std::nullopt, text_or_empty(a.description)};
 }
 
 template <typename A, typename V>
@@ -2113,9 +2193,9 @@ arg_slot<storage_t<A>> make_arg_slot(arg_v<V>&& a) {
                 "anybind::arg: default value is not convertible to the parameter type");
   check_default_value<T>(a.name, a.value);
   // Explicit: arithmetic narrowing was range-checked above.
-  return arg_slot<S>{
-      a.name ? a.name : "",
-      std::optional<S>(caster_storage<T>::store(static_cast<T>(std::move(a.value))))};
+  return arg_slot<S>{text_or_empty(a.name),
+                     std::optional<S>(caster_storage<T>::store(static_cast<T>(std::move(a.value)))),
+                     text_or_empty(a.description)};
 }
 
 template <typename A, typename V>
@@ -2125,8 +2205,9 @@ arg_slot<storage_t<A>> make_arg_slot(const arg_v<V>& a) {
   static_assert(std::is_convertible_v<const V&, T>,
                 "anybind::arg: default value is not convertible to the parameter type");
   check_default_value<T>(a.name, a.value);
-  return arg_slot<S>{a.name ? a.name : "",
-                     std::optional<S>(caster_storage<T>::store(static_cast<T>(a.value)))};
+  return arg_slot<S>{text_or_empty(a.name),
+                     std::optional<S>(caster_storage<T>::store(static_cast<T>(a.value))),
+                     text_or_empty(a.description)};
 }
 
 /* Overload 1: no arg() specs passed (backward compatible). */
@@ -2720,6 +2801,8 @@ struct overload_base {
   size_t arity = 0;
   /* TypeScript parameter list and return type, e.g. `(x: number): number`, for error messages. */
   std::string signature;
+  /* JSDoc comment body for this signature: its summary and `@param` tags. */
+  std::string jsdoc;
   bool requires_mutable_receiver = false;
   /* JS value kinds each parameter accepts; `undefined` too if it has a default. */
   std::vector<uint32_t> param_kinds;
@@ -2993,10 +3076,11 @@ inline std::string ts_param_name(std::string_view name, size_t index) {
   return out;
 }
 
+/* Also appends a JSDoc `@param` tag to `param_docs` for every documented parameter. */
 template <typename... A, typename SlotsTuple, size_t... I>
 std::string ts_parameters(type_list<A...>, [[maybe_unused]] const SlotsTuple& slots,
                           [[maybe_unused]] size_t min_args, std::index_sequence<I...>,
-                          const ts_context& ctx = {}) {
+                          [[maybe_unused]] std::string& param_docs, const ts_context& ctx = {}) {
   std::string s("(");
   // TypeScript rejects duplicate parameter names, which can come from repeated
   // `arg` names or from different names that sanitize to the same identifier.
@@ -3010,6 +3094,11 @@ std::string ts_parameters(type_list<A...>, [[maybe_unused]] const SlotsTuple& sl
       param = base + "_" + std::to_string(n);
     }
     s += param;
+    if (!slot.description.empty()) {
+      if (!param_docs.empty()) param_docs += '\n';
+      param_docs += "@param " + param + " ";
+      jsdoc_append(param_docs, slot.description);
+    }
     used.push_back(std::move(param));
     if (i >= min_args) {
       // Trailing optional parameter.
@@ -3038,6 +3127,8 @@ std::string ts_parameters(type_list<A...>, [[maybe_unused]] const SlotsTuple& sl
 template <typename Call, typename F, typename... A, typename... Extra>
 std::unique_ptr<overload_base> make_overload(type_list<A...> args, F&& fn, const ts_context& ctx,
                                              Extra&&... extra) {
+  static_assert(!(std::is_same_v<std::decay_t<Extra>, doc> || ...),
+                "anybind::doc must come directly after the bound callable or init<...>");
   static_assert((is_arg<std::decay_t<Extra>>::value && ...),
                 "anybind: extra arguments must be anybind::arg");
   static_assert(sizeof...(Extra) == 0 || sizeof...(Extra) == sizeof...(A),
@@ -3045,9 +3136,11 @@ std::unique_ptr<overload_base> make_overload(type_list<A...> args, F&& fn, const
   auto slots = make_arg_slots(args, std::forward<Extra>(extra)...);
   using indices = std::index_sequence_for<A...>;
   const size_t min = compute_min_args(slots, indices{});
-  auto signature = ts_parameters(args, slots, min, indices{}, ctx);
+  std::string param_docs;
+  auto signature = ts_parameters(args, slots, min, indices{}, param_docs, ctx);
   auto record = std::make_unique<overload_record<Call>>(std::forward<F>(fn), std::move(slots), min);
   record->signature = std::move(signature);
+  record->jsdoc = std::move(param_docs);
   return record;
 }
 
@@ -3796,15 +3889,39 @@ class module_ {
    */
   template <typename Func, typename... Extra>
   module_& def(const char* name, Func&& f, Extra&&... extra) {
+    return add_function(name,
+                        make_function<void>(std::forward<Func>(f), std::forward<Extra>(extra)...));
+  }
+
+  /** Binds a documented function: the doc becomes the JSDoc summary of this overload. */
+  template <typename Func, typename... Extra>
+  module_& def(const char* name, Func&& f, doc summary, Extra&&... extra) {
+    auto record = make_function<void>(std::forward<Func>(f), std::forward<Extra>(extra)...);
+    detail::jsdoc_prepend_summary(record->jsdoc, summary.text);
+    return add_function(name, std::move(record));
+  }
+
+  napi_env env() const { return env_; }
+  napi_value exports() const { return exports_; }
+
+  /** TypeScript declarations for everything bound so far. */
+  const std::string& dts() const { return dts_; }
+
+ private:
+  template <typename T, typename Holder>
+  friend class class_;
+  template <typename E>
+  friend class enum_;
+
+  module_& add_function(const char* name, std::unique_ptr<detail::overload_base> record) {
     const std::string export_name = name ? name : "";
     check_export_name(export_name);
-    auto record = make_function<void>(std::forward<Func>(f), std::forward<Extra>(extra)...);
     auto it = std::find_if(entries_.begin(), entries_.end(),
                            [&](const export_entry& e) { return e.name == export_name; });
     if (it == entries_.end()) {
       auto set = std::make_unique<detail::overload_set>();
       set->name = export_name;
-      auto sig = record->signature;
+      signature_decl sig{record->signature, record->jsdoc};
       set->add(std::move(record));
       detail::overload_set* raw_set = set.get();
       napi_value fn = detail::create_js_function(env_, export_name.c_str(), std::move(set));
@@ -3827,20 +3944,8 @@ class module_ {
     return *this;
   }
 
-  napi_env env() const { return env_; }
-  napi_value exports() const { return exports_; }
-
-  /** TypeScript declarations for everything bound so far. */
-  const std::string& dts() const { return dts_; }
-
- private:
-  template <typename T, typename Holder>
-  friend class class_;
-  template <typename E>
-  friend class enum_;
-
   template <typename Owner, typename Func, typename... Extra,
-            std::enable_if_t<(detail::is_arg<std::decay_t<Extra>>::value && ...), int> = 0>
+            std::enable_if_t<(detail::is_arg_or_doc<std::decay_t<Extra>>::value && ...), int> = 0>
   auto make_function(Func&& f, Extra&&... extra) const {
     return make_function<Owner>(std::forward<Func>(f), return_value_policy::automatic,
                                 std::forward<Extra>(extra)...);
@@ -3864,8 +3969,13 @@ class module_ {
     return record;
   }
 
+  struct signature_decl {
+    std::string text;
+    std::string jsdoc;
+  };
+
   struct overload_binding {
-    std::vector<std::string> signatures;
+    std::vector<signature_decl> signatures;
     detail::overload_set* set;
   };
 
@@ -3887,11 +3997,14 @@ class module_ {
     std::string name;
     std::variant<method_binding, property_types> binding;
     member_target target = member_target::prototype;
+    /* JSDoc comment body of a property; methods document each overload instead. */
+    std::string jsdoc;
   };
 
   struct class_binding {
     overload_binding constructors;
     std::vector<class_member> members;
+    std::string jsdoc;
   };
 
   struct enum_member {
@@ -3920,7 +4033,7 @@ class module_ {
   }
 
   void append_overload(overload_binding& entry, std::unique_ptr<detail::overload_base> record) {
-    entry.signatures.push_back(record->signature);
+    entry.signatures.push_back({record->signature, record->jsdoc});
     try {
       auto declarations = render_dts();
       entry.set->add(std::move(record));
@@ -4015,11 +4128,14 @@ class module_ {
   }
 
   size_t add_class(const char* name, const void* id, bool shared_holder,
-                   std::unique_ptr<detail::overload_base> record) {
+                   std::unique_ptr<detail::overload_base> record, const char* summary) {
     auto local = type_local_name(name);
     auto constructors = std::make_unique<detail::overload_set>();
     constructors->name = name;
-    class_binding binding{{{record->signature}, constructors.get()}, {}};
+    std::string jsdoc;
+    detail::jsdoc_prepend_summary(jsdoc, summary);
+    class_binding binding{
+        {{{record->signature, record->jsdoc}}, constructors.get()}, {}, std::move(jsdoc)};
     constructors->add(std::move(record));
     napi_value ctor = nullptr;
     detail::check(env_,
@@ -4151,7 +4267,7 @@ class module_ {
     auto set = std::make_unique<detail::overload_set>();
     set->name = entry.name + "." + name;
     if (target == member_target::prototype) set->receiver_type = entry.type->id;
-    overload_binding binding{{record->signature}, set.get()};
+    overload_binding binding{{{record->signature, record->jsdoc}}, set.get()};
     set->add(std::move(record));
     auto invoke = target == member_target::constructor ? detail::overload_set::invoke_static
                                                        : detail::overload_set::invoke;
@@ -4159,11 +4275,12 @@ class module_ {
     method_binding method{std::move(binding), std::make_shared<ref<function>>(function(env_, fn))};
     napi_property_descriptor desc{
         name, nullptr, nullptr, nullptr, nullptr, fn, napi_default_method, nullptr};
-    define_member(entry, {name, std::move(method), target}, desc);
+    define_member(entry, {name, std::move(method), target, {}}, desc);
   }
 
   template <typename Owner, typename Getter, typename Setter, typename Policy>
-  void add_property(size_t index, const char* name, Getter getter, Setter setter, Policy) {
+  void add_property(size_t index, const char* name, Getter getter, Setter setter, Policy,
+                    const char* summary = nullptr) {
     static_assert(!std::is_same_v<Policy, return_value_policy::reference_internal_t> ||
                       !std::is_void_v<Owner>,
                   "anybind: reference_internal requires an instance receiver");
@@ -4206,15 +4323,21 @@ class module_ {
     auto callbacks = std::make_shared<accessors>(
         accessors{std::move(getter), std::move(setter), entry.name + "." + name});
     desc.data = callbacks.get();
-    define_member(entry, {name, std::move(types), target}, desc, std::move(callbacks));
+    std::string jsdoc;
+    detail::jsdoc_prepend_summary(jsdoc, summary);
+    define_member(entry, {name, std::move(types), target, std::move(jsdoc)}, desc,
+                  std::move(callbacks));
   }
 
-  static void append_signatures(std::string& out, const std::string& prefix,
-                                const overload_binding& binding) {
+  static void append_signatures(std::string& out, std::string_view indent,
+                                const std::string& prefix, const overload_binding& binding) {
     const auto& signatures = binding.signatures;
     for (auto it = signatures.begin(); it != signatures.end(); ++it) {
-      // Distinct C++ overloads can share one TypeScript signature.
-      if (std::find(signatures.begin(), it, *it) == it) out += prefix + *it + ";\n";
+      // Distinct C++ overloads can share one TypeScript signature; the first one's doc is kept.
+      auto same = [&](const signature_decl& other) { return other.text == it->text; };
+      if (std::find_if(signatures.begin(), it, same) != it) continue;
+      detail::append_jsdoc(out, indent, it->jsdoc);
+      out += prefix + it->text + ";\n";
     }
   }
 
@@ -4272,16 +4395,18 @@ class module_ {
             e.type->base
                 ? render_heritage(out, e.local.empty() ? e.name : e.local, *e.type->base, *cls)
                 : std::string();
+        detail::append_jsdoc(out, "", cls->jsdoc);
         out += e.local.empty() ? "export class " + e.name : "declare class " + e.local;
         out += heritage + " {\n";
-        append_signatures(out, "  constructor", cls->constructors);
+        append_signatures(out, "  ", "  constructor", cls->constructors);
         for (const auto& member : cls->members) {
           std::string name;
           detail::ts_append_property_name(name, member.name);
           std::string prefix = member.target == member_target::constructor ? "  static " : "  ";
           if (const auto* method = std::get_if<method_binding>(&member.binding)) {
-            append_signatures(out, prefix + name, method->overloads);
+            append_signatures(out, "  ", prefix + name, method->overloads);
           } else {
+            detail::append_jsdoc(out, "  ", member.jsdoc);
             const auto& types = std::get<property_types>(member.binding);
             if (types.write.empty()) {
               out += prefix + "readonly " + name + ": " + types.read + ";\n";
@@ -4298,7 +4423,7 @@ class module_ {
         append_enum(out, e, *enumeration);
       } else {
         append_signatures(
-            out, e.local.empty() ? "export function " + e.name : "declare function " + e.local,
+            out, "", e.local.empty() ? "export function " + e.name : "declare function " + e.local,
             std::get<overload_binding>(e.binding));
       }
       if (e.local.empty()) continue;
@@ -4365,12 +4490,24 @@ class class_ {
  public:
   class_(module_& m, const char* name) : class_(m, name, init<>{}) {}
 
-  /** Binds the first constructor, optionally with one arg specification per parameter. */
+  /** Binds a documented class: the doc becomes the class declaration's JSDoc comment. */
+  class_(module_& m, const char* name, doc summary) : class_(m, name, summary, init<>{}) {}
+
+  /**
+   * Binds the first constructor, optionally followed by an `anybind::doc` for it and one arg
+   * specification per parameter.
+   */
   template <typename... A, typename... Extra>
   class_(module_& m, const char* name, init<A...> signature, Extra&&... extra)
+      : class_(m, name, doc(nullptr), signature, std::forward<Extra>(extra)...) {}
+
+  /** Binds a documented class and its first constructor. */
+  template <typename... A, typename... Extra>
+  class_(module_& m, const char* name, doc summary, init<A...> signature, Extra&&... extra)
       : module_ref_(m),
         index_(m.add_class(name, detail::type_id<T>(), std::is_same_v<Holder, std::shared_ptr<T>>,
-                           make_constructor(m, signature, std::forward<Extra>(extra)...))) {}
+                           make_constructor(m, signature, std::forward<Extra>(extra)...),
+                           summary.text)) {}
 
   /** Inherits the registered base's JS members and accepts T as that base in native calls. */
   template <typename Base>
@@ -4379,7 +4516,10 @@ class class_ {
     return *this;
   }
 
-  /** Adds another constructor overload in declaration order. */
+  /**
+   * Adds another constructor overload in declaration order, optionally followed by an
+   * `anybind::doc` for it and one arg specification per parameter.
+   */
   template <typename... A, typename... Extra>
   class_& def(init<A...> signature, Extra&&... extra) {
     auto record = make_constructor(module_ref_, signature, std::forward<Extra>(extra)...);
@@ -4391,10 +4531,17 @@ class class_ {
   /** Binds a member function on the prototype. Repeated names add overloads. */
   template <typename Method, typename... Extra>
   class_& def(const char* name, Method method, Extra&&... extra) {
+    return def(name, method, doc(nullptr), std::forward<Extra>(extra)...);
+  }
+
+  /** Binds a documented member function: the doc becomes the JSDoc summary of this overload. */
+  template <typename Method, typename... Extra>
+  class_& def(const char* name, Method method, doc summary, Extra&&... extra) {
     static_assert(std::is_member_function_pointer_v<Method>,
                   "anybind::class_::def: expected a pointer to a member function");
     if (!method) throw std::invalid_argument("anybind: null member function pointer");
     auto record = module_ref_.make_function<T>(method, std::forward<Extra>(extra)...);
+    detail::jsdoc_prepend_summary(record->jsdoc, summary.text);
     module_ref_.add_method(index_, name, std::move(record));
     return *this;
   }
@@ -4402,6 +4549,12 @@ class class_ {
   /** Binds a callable on the class constructor. Repeated names add overloads. */
   template <typename Func, typename... Extra>
   class_& def_static(const char* name, Func&& f, Extra&&... extra) {
+    return def_static(name, std::forward<Func>(f), doc(nullptr), std::forward<Extra>(extra)...);
+  }
+
+  /** Binds a documented static callable: the doc becomes the JSDoc summary of this overload. */
+  template <typename Func, typename... Extra>
+  class_& def_static(const char* name, Func&& f, doc summary, Extra&&... extra) {
     using F = std::remove_reference_t<Func>;
     static_assert(!std::is_member_pointer_v<F>,
                   "anybind::class_::def_static expects a callable without an instance");
@@ -4412,39 +4565,78 @@ class class_ {
 
     auto record =
         module_ref_.make_function<void>(std::forward<Func>(f), std::forward<Extra>(extra)...);
+    detail::jsdoc_prepend_summary(record->jsdoc, summary.text);
     module_ref_.add_method(index_, name, std::move(record), module_::member_target::constructor);
     return *this;
   }
 
-  /** Binds a read-only prototype property to a zero-argument getter. */
-  template <typename Getter, typename Policy = return_value_policy::automatic_t>
+  /** Binds a read-only prototype property to a zero-argument getter, optionally documented. */
+  template <typename Getter, typename Policy = return_value_policy::automatic_t,
+            detail::enable_if_policy_t<Policy> = 0>
   class_& def_property_readonly(const char* name, Getter getter, Policy policy = {}) {
-    module_ref_.add_property<T>(index_, name, getter, nullptr, policy);
+    return def_property_readonly(name, getter, doc(nullptr), policy);
+  }
+
+  template <typename Getter, typename Policy = return_value_policy::automatic_t,
+            detail::enable_if_policy_t<Policy> = 0>
+  class_& def_property_readonly(const char* name, Getter getter, doc summary, Policy policy = {}) {
+    module_ref_.add_property<T>(index_, name, getter, nullptr, policy, summary.text);
     return *this;
   }
 
-  /** Binds a prototype property to a getter and a single-argument setter. */
-  template <typename Getter, typename Setter, typename Policy = return_value_policy::automatic_t>
+  /** Binds a prototype property to a getter and a single-argument setter, optionally documented. */
+  template <typename Getter, typename Setter, typename Policy = return_value_policy::automatic_t,
+            detail::enable_if_policy_t<Policy> = 0>
   class_& def_property(const char* name, Getter getter, Setter setter, Policy policy = {}) {
+    return def_property(name, getter, setter, doc(nullptr), policy);
+  }
+
+  template <typename Getter, typename Setter, typename Policy = return_value_policy::automatic_t,
+            detail::enable_if_policy_t<Policy> = 0>
+  class_& def_property(const char* name, Getter getter, Setter setter, doc summary,
+                       Policy policy = {}) {
     static_assert(std::is_member_function_pointer_v<Setter>,
                   "anybind::class_::def_property: expected a setter member function");
-    module_ref_.add_property<T>(index_, name, getter, setter, policy);
+    module_ref_.add_property<T>(index_, name, getter, setter, policy, summary.text);
     return *this;
   }
 
-  /** Binds a read-only property on the class constructor to a zero-argument callable. */
-  template <typename Getter, typename Policy = return_value_policy::automatic_t>
+  /**
+   * Binds a read-only property on the class constructor to a zero-argument callable,
+   * optionally documented.
+   */
+  template <typename Getter, typename Policy = return_value_policy::automatic_t,
+            detail::enable_if_policy_t<Policy> = 0>
   class_& def_property_readonly_static(const char* name, Getter getter, Policy policy = {}) {
-    module_ref_.add_property<void>(index_, name, std::move(getter), nullptr, policy);
+    return def_property_readonly_static(name, std::move(getter), doc(nullptr), policy);
+  }
+
+  template <typename Getter, typename Policy = return_value_policy::automatic_t,
+            detail::enable_if_policy_t<Policy> = 0>
+  class_& def_property_readonly_static(const char* name, Getter getter, doc summary,
+                                       Policy policy = {}) {
+    module_ref_.add_property<void>(index_, name, std::move(getter), nullptr, policy, summary.text);
     return *this;
   }
 
-  /** Binds a property on the class constructor to a getter and a single-argument setter. */
-  template <typename Getter, typename Setter, typename Policy = return_value_policy::automatic_t>
+  /**
+   * Binds a property on the class constructor to a getter and a single-argument setter,
+   * optionally documented.
+   */
+  template <typename Getter, typename Setter, typename Policy = return_value_policy::automatic_t,
+            detail::enable_if_policy_t<Policy> = 0>
   class_& def_property_static(const char* name, Getter getter, Setter setter, Policy policy = {}) {
+    return def_property_static(name, std::move(getter), std::move(setter), doc(nullptr), policy);
+  }
+
+  template <typename Getter, typename Setter, typename Policy = return_value_policy::automatic_t,
+            detail::enable_if_policy_t<Policy> = 0>
+  class_& def_property_static(const char* name, Getter getter, Setter setter, doc summary,
+                              Policy policy = {}) {
     static_assert(!std::is_same_v<Setter, decltype(nullptr)>,
                   "anybind::class_::def_property_static: expected a setter");
-    module_ref_.add_property<void>(index_, name, std::move(getter), std::move(setter), policy);
+    module_ref_.add_property<void>(index_, name, std::move(getter), std::move(setter), policy,
+                                   summary.text);
     return *this;
   }
 
@@ -4454,6 +4646,13 @@ class class_ {
     using call = detail::constructor_call<T, A...>;
     return detail::make_overload<call>(typename call::args{}, call{}, m.ts_context(),
                                        std::forward<Extra>(extra)...);
+  }
+
+  template <typename... A, typename... Extra>
+  static auto make_constructor(module_& m, init<A...> signature, doc summary, Extra&&... extra) {
+    auto record = make_constructor(m, signature, std::forward<Extra>(extra)...);
+    detail::jsdoc_prepend_summary(record->jsdoc, summary.text);
+    return record;
   }
 
   module_& module_ref_;
