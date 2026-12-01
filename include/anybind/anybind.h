@@ -1604,6 +1604,15 @@ class instance_cache {
     return {};
   }
 
+  /* Fresh storage proves that borrowed views at the same address have dangled. */
+  void evict_borrowed(const type_info& type, const void* pointer) noexcept {
+    const auto range = views_.equal_range(root(type, pointer));
+    for (auto it = range.first; it != range.second;) {
+      auto& view = *(it++)->second;
+      if (!view.holder) remove(view);
+    }
+  }
+
   napi_value reuse(napi_env env, const type_info& type, wrapped_instance& incoming) {
     const auto range = views_.equal_range(root(type, incoming.pointer));
     if (!incoming.holder) incoming.holder = owner(type, incoming.pointer);
@@ -1614,8 +1623,14 @@ class instance_cache {
       napi_value wrapper = nullptr;
       check(env, napi_get_reference_value(env, view.weak, &wrapper));
       if (!wrapper) continue;
+      // A borrowed view cannot prove its object is still alive, so it is trusted only as
+      // the requested type or one of its bases, and its pointer is never adjusted.
+      const bool owned = static_cast<bool>(view.holder);
+      if (!owned && !type.derives_from(*view.type)) continue;
       // Two subobjects of the same class can share a virtual root.
-      const bool matches = view.type->as_base(view.pointer, type) == incoming.pointer;
+      const bool matches =
+          view.type == &type ? view.pointer == incoming.pointer
+                             : owned && view.type->as_base(view.pointer, type) == incoming.pointer;
       if (!matches && type.as_base(incoming.pointer, *view.type) != view.pointer) continue;
       // A later ownership transfer also keeps pre-existing borrowed views alive.
       if (!view.holder) view.holder = incoming.holder;
@@ -2422,6 +2437,15 @@ napi_value wrap_new_instance(napi_env env, std::unique_ptr<T, D> instance) {
   return wrap_instance(env, info, own_instance(std::move(instance), info.shared_holder));
 }
 
+/* anybind allocated this object itself, so no existing wrapper can refer to it. */
+template <typename T>
+napi_value wrap_fresh_instance(napi_env env, std::unique_ptr<T> instance) {
+  const auto& info = bound_info<T>(env);
+  auto view = own_instance(std::move(instance), info.shared_holder);
+  type_registry::get(env).instances.evict_borrowed(info, view->pointer);
+  return wrap_instance(env, info, std::move(view));
+}
+
 template <typename T>
 struct class_caster {
   static_assert(std::is_class_v<T>, "anybind: no type_caster is defined for this type");
@@ -2438,7 +2462,7 @@ struct class_caster {
   /* A returned value is moved into a new JS instance. */
   static napi_value to_js(napi_env env, T&& value) {
     if constexpr (std::is_move_constructible_v<T>) {
-      return wrap_new_instance(env, std::make_unique<T>(std::move(value)));
+      return wrap_fresh_instance(env, std::make_unique<T>(std::move(value)));
     } else {
       return to_js(env, std::as_const(value));
     }
@@ -2449,7 +2473,7 @@ struct class_caster {
     static_assert(std::is_copy_constructible_v<T>,
                   "anybind: returning a reference to a bound class copies it, which needs a copy "
                   "constructor; use an explicit borrowing policy for a stable lvalue");
-    return wrap_new_instance(env, std::make_unique<T>(value));
+    return wrap_fresh_instance(env, std::make_unique<T>(value));
   }
 };
 
@@ -2558,9 +2582,9 @@ napi_value convert_return(napi_env env, napi_value parent, R&& value) {
       }
       return wrap_instance(env, info, own_instance(std::move(transfer), info.shared_holder));
     } else if constexpr (std::is_same_v<Policy, P::copy_t>) {
-      return wrap_new_instance(env, std::make_unique<T>(*ptr));
+      return wrap_fresh_instance(env, std::make_unique<T>(*ptr));
     } else if constexpr (std::is_same_v<Policy, P::move_t>) {
-      return wrap_new_instance(env, std::make_unique<T>(std::move(*ptr)));
+      return wrap_fresh_instance(env, std::make_unique<T>(std::move(*ptr)));
     } else {
       static_assert(std::is_same_v<Policy, P::reference_t> ||
                     std::is_same_v<Policy, P::reference_internal_t>);
@@ -2681,6 +2705,7 @@ struct constructor_call {
     if (!info) throw std::runtime_error("anybind: class is not registered in this environment");
     auto instance =
         own_instance(std::make_unique<T>(std::forward<Values>(values)...), info->shared_holder);
+    type_registry::get(env).instances.evict_borrowed(*info, instance->pointer);
     attach_instance(env, self, *info, instance);
     return self;
   }

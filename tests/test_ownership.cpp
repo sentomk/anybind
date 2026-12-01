@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -46,6 +47,13 @@ struct TwinItems : LeftItem, RightItem {
   DerivedItem& left() { return static_cast<LeftItem&>(*this); }
   DerivedItem& right() { return static_cast<RightItem&>(*this); }
 };
+
+/* Storage reused for a less derived object while JS still holds the old borrowed view. */
+struct PooledItem : Item {
+  PooledItem() : Item(4) {}
+  int pooled() const { return 1; }
+};
+alignas(PooledItem) unsigned char item_slot[sizeof(PooledItem)];
 
 std::atomic<int> parents_alive{0};
 std::atomic<int> custom_deletions{0};
@@ -110,6 +118,15 @@ ANYBIND_MODULE(test_ownership, m) {
       .def_property("value", &Item::get, &Item::set);
   anybind::class_<DerivedItem>(m, "DerivedItem").def("get", &DerivedItem::doubled).base<Item>();
   anybind::class_<LeafItem, std::shared_ptr<LeafItem>>(m, "LeafItem").base<DerivedItem>();
+  anybind::class_<PooledItem>(m, "PooledItem").def("pooled", &PooledItem::pooled).base<Item>();
+  m.def("lendPooled", [] { return new (item_slot) PooledItem(); }, policy::reference);
+  m.def(
+      "reusePooled",
+      [] {
+        std::launder(reinterpret_cast<PooledItem*>(item_slot))->~PooledItem();
+        return new (item_slot) Item(5);
+      },
+      policy::reference);
   anybind::class_<TwinItems>(m, "TwinItems")
       .def("left", &TwinItems::left, policy::reference_internal)
       .def("right", &TwinItems::right, policy::reference_internal);

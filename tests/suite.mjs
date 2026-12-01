@@ -1791,6 +1791,12 @@ export function registerTests(test) {
     assert.notEqual(o.copy(leaf), leaf);
     assert.notEqual(o.borrow(new o.Item(8)), leaf);
 
+    const pooled = o.lendPooled();
+    const reused = o.reusePooled();
+    assert.notEqual(reused, pooled);
+    assert.ok(!(reused instanceof o.PooledItem));
+    assert.equal(reused.get(), 5);
+
     const twins = new o.TwinItems();
     assert.notEqual(twins.left(), twins.right());
     assert.equal(twins.left(), twins.left());
