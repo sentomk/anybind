@@ -1697,6 +1697,11 @@ export function registerTests(test) {
       [o.DerivedItem, o.Item],
       [o.LeafItem, o.DerivedItem],
     ]) {
+      assert.ok(
+        o.__anybind_dts__.includes(
+          `export class ${child.name} extends ${base.name} {\n`,
+        ),
+      );
       assert.equal(Object.getPrototypeOf(child), base);
       assert.equal(Object.getPrototypeOf(child.prototype), base.prototype);
       assert.equal(child.prototype.constructor, child);

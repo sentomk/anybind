@@ -107,9 +107,11 @@ ANYBIND_MODULE(test_ownership, m) {
     anybind::module_ bindings(target.env(), target.raw());
     anybind::class_<LateItem> child(bindings, "LateItem");
     prepare();
+    const auto previous = bindings.dts();
     try {
       child.base<Item>();
     } catch (const anybind::type_error&) {
+      if (bindings.dts() != previous) throw std::logic_error("failed base changed declarations");
       recover();
       child.base<Item>();
     }

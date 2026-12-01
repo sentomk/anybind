@@ -1643,29 +1643,11 @@ class type_registry {
     return find(type_id<intrinsic_t<T>>());
   }
 
-  template <typename T, typename Base>
-  void set_base(napi_env env, type_info& child) {
-    static_assert(std::is_class_v<Base> && std::is_same_v<Base, intrinsic_t<Base>> &&
-                      !std::is_same_v<T, Base> && std::is_convertible_v<T*, Base*>,
-                  "anybind: expected a distinct, public, unambiguous base class");
-    auto it = types_.find(type_id<Base>());
+  type_info& registered_base(const void* id) {
+    auto it = types_.find(id);
     if (it == types_.end() || !it->second->export_ref)
       throw std::invalid_argument("anybind: register the base class before declaring inheritance");
-    if (child.base) throw std::invalid_argument("anybind: class already has a registered base");
-    auto& parent = *it->second;
-    parent.derived.push_back({&child, [](const void* p) -> const void* {
-                                return static_cast<const Base*>(static_cast<const T*>(p));
-                              }});
-    child.base = &parent;
-    try {
-      link_class_prototypes(env, child.export_ref, parent.export_ref);
-    } catch (...) {
-      child.base = nullptr;
-      auto edge = std::find_if(parent.derived.begin(), parent.derived.end(),
-                               [&](const auto& entry) { return entry.type == &child; });
-      parent.derived.erase(edge);
-      throw;
-    }
+    return *it->second;
   }
 
   size_t size() const noexcept { return types_.size(); }
@@ -3834,6 +3816,31 @@ class module_ {
     return publish_type({name, std::move(local), std::move(binding)}, id, ctor, shared_holder);
   }
 
+  template <typename T, typename Base>
+  void set_base(size_t index) {
+    static_assert(std::is_class_v<Base> && std::is_same_v<Base, detail::intrinsic_t<Base>> &&
+                      !std::is_same_v<T, Base> && std::is_convertible_v<T*, Base*>,
+                  "anybind: expected a distinct, public, unambiguous base class");
+    auto& parent = registry_->registered_base(detail::type_id<Base>());
+    auto& child = *entries_[index].type;
+    if (child.base) throw std::invalid_argument("anybind: class already has a registered base");
+    parent.derived.push_back({&child, [](const void* p) -> const void* {
+                                return static_cast<const Base*>(static_cast<const T*>(p));
+                              }});
+    child.base = &parent;
+    try {
+      auto declarations = render_dts();
+      detail::link_class_prototypes(env_, child.export_ref, parent.export_ref);
+      dts_.swap(declarations);
+    } catch (...) {
+      child.base = nullptr;
+      auto edge = std::find_if(parent.derived.begin(), parent.derived.end(),
+                               [&](const auto& entry) { return entry.type == &child; });
+      parent.derived.erase(edge);
+      throw;
+    }
+  }
+
   size_t add_enum(const char* name, const void* id, bool is_flags) {
     auto local = type_local_name(name);
     napi_value object = nullptr;
@@ -4022,6 +4029,10 @@ class module_ {
     for (const auto& e : entries_) {
       if (const auto* cls = std::get_if<class_binding>(&e.binding)) {
         out += e.local.empty() ? "export class " + e.name : "declare class " + e.local;
+        if (e.type->base) {
+          out += " extends ";
+          detail::append_bound_placeholder(out, e.type->base->id);
+        }
         out += " {\n";
         append_signatures(out, "  constructor", cls->constructors);
         for (const auto& member : cls->members) {
@@ -4124,8 +4135,7 @@ class class_ {
   /** Inherits the registered base's JS members and accepts T as that base in native calls. */
   template <typename Base>
   class_& base() {
-    module_ref_.registry_->template set_base<T, Base>(module_ref_.env(),
-                                                      *module_ref_.entries_[index_].type);
+    module_ref_.template set_base<T, Base>(index_);
     return *this;
   }
 

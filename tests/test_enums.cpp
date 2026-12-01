@@ -19,6 +19,7 @@ enum class Empty {};
 enum class Perm : uint32_t { Read = 1, Write = 2, Exec = 4 };
 struct Other {};
 struct Record {};
+struct ColorRecord : Record {};
 template <int I>
 struct Keyword {
   enum class Value { First };
@@ -107,4 +108,5 @@ ANYBIND_MODULE(test_enums, m) {
 
   // The builder still refers to its original export after later registrations.
   color.value("also-green", Color::Alias).value("__proto__", Color::Red).value("a\1b", Color::Red);
+  anybind::class_<ColorRecord>(m, "color-record").base<Record>();
 }

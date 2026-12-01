@@ -115,7 +115,7 @@ with this?_ It ships only once every release criterion below is met.
    - [x] Native upcasts through a single registered base with `class_::base<Base>()`.
    - [x] JavaScript prototype inheritance for instances and constructors, including inherited
          methods, accessors and static members.
-   - [ ] Matching TypeScript `extends` declarations for registered base classes.
+   - [x] Matching TypeScript `extends` declarations for registered base classes.
    - [x] Ownership policies (take ownership, copy, move, reference, reference-internal)
          and `std::unique_ptr` / `std::shared_ptr` holders. The default follows pybind11/nanobind's "automatic": a
          returned raw pointer is owned by JS, an lvalue reference is copied, an rvalue

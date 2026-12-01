@@ -8,5 +8,5 @@
     "moduleResolution": "nodenext",
     "types": []
   },
-  "include": ["../build/tests/*.d.ts", "../index.d.ts", "enums.cts"]
+  "include": ["../build/tests/*.d.ts", "../index.d.ts", "*.cts"]
 }
