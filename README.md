@@ -267,6 +267,55 @@ enum class Perm : uint32_t { Read = 1, Write = 2 };
 anybind::enum_<Perm>(m, "Perm", anybind::flags).value("Read", Perm::Read).value("Write", Perm::Write);
 ```
 
+## Text, binary data and time
+
+Besides numbers, `bool`, containers, `std::optional`, `std::variant` and bound classes,
+these types convert in parameters and results:
+
+| C++                                                                  | JavaScript                                                                       | TypeScript                                            |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `std::string`, `std::string_view`                                    | string, as UTF-8                                                                 | `string`                                              |
+| `std::u16string`, `std::u16string_view`                              | string, as UTF-16                                                                | `string`                                              |
+| `anybind::bytes`                                                     | any typed array, `DataView` or `ArrayBuffer` in (copied); a new `Uint8Array` out | `ArrayBufferView \| ArrayBuffer` in, `Uint8Array` out |
+| `std::map` / `std::unordered_map` with `std::string` or integer keys | plain object                                                                     | `Record<string, V>` / `Record<number, V>`             |
+| `std::chrono::duration<Rep, Period>`                                 | number of milliseconds                                                           | `number`                                              |
+| `std::chrono::system_clock::time_point`                              | `Date`                                                                           | `Date`                                                |
+
+As with `std::string_view`, a `std::u16string_view` parameter must be top level, not
+inside a container. Integer map keys must be written the way JavaScript writes them
+(`"7"`, not `"07"`).
+
+### Values that mean different things on each side
+
+TypeScript checks that a value is a `number` or a `string`, not what it measures. These
+mismatches compile and type-check, then give wrong results at run time, so handle them
+in the binding:
+
+- **String positions and lengths.** A `std::string` is UTF-8, so its offsets and `size()`
+  count bytes, while JavaScript counts UTF-16 code units: `"é😀"` is 6 bytes but has
+  length 3. Expose positions as JavaScript indices: take a `std::u16string`, or convert
+  between the two in the binding. Code points (`char32_t`, ICU's `UChar32`) and
+  user-visible characters differ again, since an emoji is two code units.
+- **Text that is not valid Unicode.** Converting to UTF-8 replaces a lone surrogate in a
+  JavaScript string with U+FFFD, and bytes that are not valid UTF-8 become U+FFFD on the
+  way back. Pass binary data as `anybind::bytes`, never as `std::string`, and use
+  `std::u16string` to keep any JavaScript string exactly.
+- **Other encodings.** anybind always passes UTF-8 (or UTF-16). A library that expects
+  Latin-1, a Windows code page or `wchar_t` (UTF-16 on Windows, UTF-32 elsewhere) needs a
+  conversion in the binding. Unicode normalization (NFC vs. NFD) also changes bytes and
+  lengths of the same text.
+- **Sentinel values.** `std::string::npos` and `size_t(-1)` do not fit a JavaScript number
+  and fail to convert. Return `std::optional`, which becomes `undefined`.
+- **Index bases and ranges.** JavaScript uses zero-based indices and half-open ranges
+  `[start, end)`. Convert one-based or inclusive conventions in the binding.
+- **Time units.** Durations are always milliseconds in JavaScript, whatever the C++
+  `Period`. Converting into an integer unit must be exact, so 1500 ms passed as
+  `std::chrono::seconds` is a `TypeError`. A `Date` holds whole milliseconds, so finer
+  parts of a `system_clock::time_point` are dropped. `time_t` is seconds: convert it with
+  `system_clock::from_time_t`. Clocks other than `system_clock` have no `Date` equivalent.
+- **64-bit integers.** Plain 64-bit integers convert to `number` only within the safe
+  integer range; use `anybind::bigint<T>` for full precision.
+
 ## Documentation comments
 
 Pass `anybind::doc("...")` directly after a bound callable, constructor signature,

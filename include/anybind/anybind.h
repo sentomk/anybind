@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <limits>
@@ -130,6 +131,14 @@ struct null {};
 struct undefined {};
 struct unknown {};
 struct never {};
+/** The built-in `Date` class. */
+struct date {};
+/** The built-in `Uint8Array` class, which Node.js `Buffer` extends. */
+struct uint8_array {};
+/** Any typed array or `DataView` (the built-in `ArrayBufferView` interface). */
+struct array_buffer_view {};
+/** The built-in `ArrayBuffer` class. */
+struct array_buffer {};
 
 /**
  * Literal type: supports `bool`, integral types, and `const char*` pointing to
@@ -198,6 +207,44 @@ struct bigint {
   constexpr bigint() noexcept = default;
   constexpr bigint(T v) noexcept : value(v) {}
   constexpr operator T() const noexcept { return value; }
+};
+
+/**
+ * Binary data, copied from any typed array, `DataView` or `ArrayBuffer` (including a
+ * Node.js `Buffer`) and returned as a new `Uint8Array`. A `std::string` is always text
+ * and a `std::vector<uint8_t>` is an array of numbers, so use this for raw bytes.
+ *
+ *  m.def("compress", [](const anybind::bytes& in) { return anybind::bytes(zip(in.view())); });
+ */
+class bytes {
+ public:
+  bytes() = default;
+  explicit bytes(std::vector<uint8_t> data) noexcept : data_(std::move(data)) {}
+  bytes(const void* data, size_t size)
+      : data_(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size) {}
+  explicit bytes(std::string_view data) : bytes(data.data(), data.size()) {}
+
+  uint8_t* data() noexcept { return data_.data(); }
+  const uint8_t* data() const noexcept { return data_.data(); }
+  size_t size() const noexcept { return data_.size(); }
+  bool empty() const noexcept { return data_.empty(); }
+  uint8_t* begin() noexcept { return data_.data(); }
+  uint8_t* end() noexcept { return data_.data() + data_.size(); }
+  const uint8_t* begin() const noexcept { return data_.data(); }
+  const uint8_t* end() const noexcept { return data_.data() + data_.size(); }
+
+  /** The bytes as characters, for C++ APIs that take binary data as a string view. */
+  std::string_view view() const noexcept {
+    return {reinterpret_cast<const char*>(data_.data()), data_.size()};
+  }
+  std::vector<uint8_t>& vector() noexcept { return data_; }
+  const std::vector<uint8_t>& vector() const noexcept { return data_; }
+
+  friend bool operator==(const bytes& a, const bytes& b) { return a.data_ == b.data_; }
+  friend bool operator!=(const bytes& a, const bytes& b) { return a.data_ != b.data_; }
+
+ private:
+  std::vector<uint8_t> data_;
 };
 
 /** Selects the C++ constructor taking Args... for a class binding. */
@@ -556,6 +603,13 @@ struct caster_storage<std::string_view> {
   static std::string_view unwrap(const std::string& v) noexcept { return v; }
 };
 
+template <>
+struct caster_storage<std::u16string_view> {
+  using type = std::u16string;
+  static std::u16string store(std::u16string_view v) { return std::u16string(v); }
+  static std::u16string_view unwrap(const std::u16string& v) noexcept { return v; }
+};
+
 template <typename T>
 struct caster_storage<std::optional<T>,
                       std::enable_if_t<!std::is_same_v<
@@ -587,6 +641,9 @@ struct contains_view : std::false_type {};
 template <>
 struct contains_view<std::string_view> : std::true_type {};
 
+template <>
+struct contains_view<std::u16string_view> : std::true_type {};
+
 template <typename T>
 struct contains_view<std::optional<T>> : contains_view<intrinsic_t<T>> {};
 
@@ -614,7 +671,7 @@ inline constexpr bool contains_view_v = contains_view<intrinsic_t<T>>::value;
   static_assert(!::anybind::detail::contains_view_v<Elem>,                                  \
                 "anybind: cannot convert a JS value into a std::string_view nested inside " \
                 "a container, variant, or struct field; the view would dangle. Use "        \
-                "std::string instead.")
+                "std::string (or std::u16string for std::u16string_view) instead.")
 
 /* Native defaults bypass from_js. A caster may still need to check the stored value
  * against the current environment, for example when an enum was registered later. */
@@ -649,6 +706,178 @@ struct type_caster<std::string_view> {
     napi_value result = nullptr;
     const char* ptr = value.empty() ? "" : value.data();
     check(env, napi_create_string_utf8(env, ptr, value.size(), &result));
+    return result;
+  }
+};
+
+/*
+ * UTF-16 strings keep JS strings exactly, code unit for code unit: indices and lengths match
+ * JavaScript's, and lone surrogates survive, unlike a round trip through UTF-8.
+ */
+template <>
+struct type_caster<std::u16string> {
+  using ts = anybind::ts::string;
+  static std::u16string from_js(napi_env env, napi_value value) {
+    expect_type(env, value, napi_string, "string");
+    size_t length = 0;
+    check(env, napi_get_value_string_utf16(env, value, nullptr, 0, &length));
+    std::u16string result(length, u'\0');
+    check(env, napi_get_value_string_utf16(env, value, result.data(), length + 1, &length));
+    return result;
+  }
+  static napi_value to_js(napi_env env, std::u16string_view value) {
+    napi_value result = nullptr;
+    const char16_t* ptr = value.empty() ? u"" : value.data();
+    check(env, napi_create_string_utf16(env, ptr, value.size(), &result));
+    return result;
+  }
+};
+
+template <>
+struct type_caster<std::u16string_view> {
+  using ts = anybind::ts::string;
+  static std::u16string from_js(napi_env env, napi_value value) {
+    return type_caster<std::u16string>::from_js(env, value);
+  }
+  static napi_value to_js(napi_env env, std::u16string_view value) {
+    return type_caster<std::u16string>::to_js(env, value);
+  }
+};
+
+template <>
+struct type_caster<anybind::bytes> {
+  using ts = anybind::ts::io<
+      anybind::ts::union_<anybind::ts::array_buffer_view, anybind::ts::array_buffer>,
+      anybind::ts::uint8_array>;
+
+  static anybind::bytes from_js(napi_env env, napi_value value) {
+    void* data = nullptr;
+    size_t length = 0;
+    bool is = false;
+    check(env, napi_is_typedarray(env, value, &is));
+    if (is) {
+      napi_typedarray_type type;
+      size_t count = 0;
+      check(env, napi_get_typedarray_info(env, value, &type, &count, &data, nullptr, nullptr));
+      length = count * typedarray_element_size(type);
+      return anybind::bytes(data, length);
+    }
+    check(env, napi_is_dataview(env, value, &is));
+    if (is) {
+      check(env, napi_get_dataview_info(env, value, &length, &data, nullptr, nullptr));
+      return anybind::bytes(data, length);
+    }
+    check(env, napi_is_arraybuffer(env, value, &is));
+    if (is) {
+      check(env, napi_get_arraybuffer_info(env, value, &data, &length));
+      return anybind::bytes(data, length);
+    }
+    throw type_error("expected a typed array, DataView or ArrayBuffer");
+  }
+
+  static napi_value to_js(napi_env env, const anybind::bytes& value) {
+    void* data = nullptr;
+    napi_value buffer = nullptr;
+    check(env, napi_create_arraybuffer(env, value.size(), &data, &buffer));
+    if (!value.empty()) std::memcpy(data, value.data(), value.size());
+    napi_value result = nullptr;
+    check(env, napi_create_typedarray(env, napi_uint8_array, value.size(), buffer, 0, &result));
+    return result;
+  }
+
+ private:
+  static size_t typedarray_element_size(napi_typedarray_type type) {
+    switch (type) {
+      case napi_int8_array:
+      case napi_uint8_array:
+      case napi_uint8_clamped_array:
+        return 1;
+      case napi_int16_array:
+      case napi_uint16_array:
+        return 2;
+      case napi_int32_array:
+      case napi_uint32_array:
+      case napi_float32_array:
+        return 4;
+      default:
+        return 8;  // Float64Array, BigInt64Array and BigUint64Array.
+    }
+  }
+};
+
+/*
+ * A JS number of milliseconds as a count of `Period` units. Integer counts must be exact up
+ * to floating-point rounding and in range, so 1500 ms is not silently truncated to 1 second.
+ */
+template <typename Rep, typename Period>
+Rep chrono_count_from_ms(double ms) {
+  if (!std::isfinite(ms)) throw type_error("expected a finite number of milliseconds");
+  const double count = std::chrono::duration_cast<std::chrono::duration<double, Period>>(
+                           std::chrono::duration<double, std::milli>(ms))
+                           .count();
+  if constexpr (std::is_floating_point_v<Rep>) {
+    return static_cast<Rep>(count);
+  } else {
+    const double whole = std::round(count);
+    const bool exact =
+        std::abs(count - whole) <= std::abs(count) * 4 * std::numeric_limits<double>::epsilon();
+    // 2^63 and 2^64 are exact doubles; every whole double below them fits.
+    constexpr double limit = std::is_signed_v<Rep>
+                                 ? -static_cast<double>(std::numeric_limits<Rep>::min())
+                                 : static_cast<double>(std::numeric_limits<Rep>::max()) + 1.0;
+    const bool fits =
+        std::is_signed_v<Rep> ? whole >= -limit && whole < limit : whole >= 0 && whole < limit;
+    if (!exact || !fits)
+      throw type_error("expected milliseconds that convert exactly to the C++ duration's units");
+    return static_cast<Rep>(whole);
+  }
+}
+
+template <typename Rep, typename Period>
+double chrono_ms(std::chrono::duration<Rep, Period> value) {
+  return std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(value).count();
+}
+
+/** Durations convert to and from a JS number of milliseconds, the unit of JS timers. */
+template <typename Rep, typename Period>
+struct type_caster<std::chrono::duration<Rep, Period>> {
+  using ts = anybind::ts::number;
+  static std::chrono::duration<Rep, Period> from_js(napi_env env, napi_value value) {
+    expect_type(env, value, napi_number, "number");
+    double ms = 0;
+    check(env, napi_get_value_double(env, value, &ms));
+    return std::chrono::duration<Rep, Period>(chrono_count_from_ms<Rep, Period>(ms));
+  }
+  static napi_value to_js(napi_env env, std::chrono::duration<Rep, Period> value) {
+    napi_value result = nullptr;
+    check(env, napi_create_double(env, chrono_ms(value), &result));
+    return result;
+  }
+};
+
+/* Wall-clock times convert to and from a JS `Date`, which has millisecond precision. */
+template <typename Duration>
+struct type_caster<std::chrono::time_point<std::chrono::system_clock, Duration>> {
+  using ts = anybind::ts::date;
+  using time_point = std::chrono::time_point<std::chrono::system_clock, Duration>;
+  static constexpr double max_ms = 8.64e15;  // The range of a valid Date.
+
+  static time_point from_js(napi_env env, napi_value value) {
+    bool is_date = false;
+    check(env, napi_is_date(env, value, &is_date));
+    if (!is_date) throw type_error("expected Date");
+    double ms = 0;
+    check(env, napi_get_date_value(env, value, &ms));
+    if (std::isnan(ms)) throw type_error("expected a valid Date");
+    using rep = typename Duration::rep;
+    using period = typename Duration::period;
+    return time_point(Duration(chrono_count_from_ms<rep, period>(ms)));
+  }
+  static napi_value to_js(napi_env env, time_point value) {
+    const double ms = chrono_ms(value.time_since_epoch());
+    if (!(std::abs(ms) <= max_ms)) throw std::range_error("time is outside the range of a JS Date");
+    napi_value result = nullptr;
+    check(env, napi_create_date(env, ms, &result));
     return result;
   }
 };
@@ -884,6 +1113,10 @@ ANYBIND_DETAIL_TS_KINDS(string, js_kind::string);
 ANYBIND_DETAIL_TS_KINDS(null, js_kind::null);
 ANYBIND_DETAIL_TS_KINDS(undefined, js_kind::undefined);
 ANYBIND_DETAIL_TS_KINDS(never, 0u);
+ANYBIND_DETAIL_TS_KINDS(date, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(uint8_array, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(array_buffer_view, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(array_buffer, js_kind::object);
 
 #undef ANYBIND_DETAIL_TS_KINDS
 
@@ -1083,6 +1316,10 @@ ANYBIND_TS_PRIMITIVE(null, "null");
 ANYBIND_TS_PRIMITIVE(undefined, "undefined");
 ANYBIND_TS_PRIMITIVE(unknown, "unknown");
 ANYBIND_TS_PRIMITIVE(never, "never");
+ANYBIND_TS_PRIMITIVE(date, "Date");
+ANYBIND_TS_PRIMITIVE(uint8_array, "Uint8Array");
+ANYBIND_TS_PRIMITIVE(array_buffer_view, "ArrayBufferView");
+ANYBIND_TS_PRIMITIVE(array_buffer, "ArrayBuffer");
 
 #undef ANYBIND_TS_PRIMITIVE
 
@@ -4240,11 +4477,12 @@ class module_ {
     // TypeScript restricts some bindings or parses them as type operators.
     // Keep the built-in Record<K, V> available for dictionary signatures.
     constexpr std::string_view restricted[] = {
-        "Record",  "any",       "arguments",  "as",       "await",     "bigint",
-        "boolean", "eval",      "implements", "infer",    "interface", "intrinsic",
-        "keyof",   "let",       "never",      "number",   "object",    "package",
-        "private", "protected", "public",     "readonly", "static",    "string",
-        "symbol",  "undefined", "unique",     "unknown",  "yield"};
+        "Record",     "Date",     "Uint8Array", "ArrayBuffer", "ArrayBufferView", "any",
+        "arguments",  "as",       "await",      "bigint",      "boolean",         "eval",
+        "implements", "infer",    "interface",  "intrinsic",   "keyof",           "let",
+        "never",      "number",   "object",     "package",     "private",         "protected",
+        "public",     "readonly", "static",     "string",      "symbol",          "undefined",
+        "unique",     "unknown",  "yield"};
     bool needs_alias = false;
     for (auto word : restricted) {
       if (word == name) needs_alias = true;
