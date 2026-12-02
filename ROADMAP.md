@@ -138,7 +138,6 @@ with this?_ It ships only once every release criterion below is met.
    - [ ] Thread-safe callbacks
 5. **Polish**
    - [ ] Clear, consistent error messages
-   - [ ] Project template (`npm create anybind`)
 
 ### Release criteria
 
@@ -163,7 +162,10 @@ with this?_ It ships only once every release criterion below is met.
 Not tied to a version: these are candidates after 0.1, and the list will change.
 
 - [ ] `anybind` CLI: cross-platform prebuilds, per-platform npm packages, GitHub Actions
-      templates
+      templates, and project scaffolding (`npm create anybind`)
+- [ ] Official `@anybind/*` packages for bound C++ libraries (such as `@anybind/md4c`,
+      `@anybind/re2`, `@anybind/zstd`), published independently with prebuilds rather than
+      bundled into the core `anybind` package
 - [ ] Mobile and cross-platform UI hosts, none of them in 0.1:
   - HarmonyOS ArkTS native modules, with a HarmonyOS demo
   - React Native (Node-API for Hermes)
