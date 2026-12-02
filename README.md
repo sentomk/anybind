@@ -1,14 +1,12 @@
 # anybind
 
-> Bind to any runtime. Never return `any`.
+> Bind to any runtime, but never return `any`.
 
 **anybind** is a modern, header-only C++ binding library for **every runtime that implements
 [Node-API](https://nodejs.org/api/n-api.html)**: Node.js, Electron, Bun, Deno, React Native
 (via Node-API for Hermes), HarmonyOS ArkTS, and embedded JS engines. It is inspired by
 [nanobind](https://github.com/wjakob/nanobind) and pybind11, and it generates accurate
 TypeScript declarations straight from your C++ signatures.
-
-> **Status: pre-alpha.** The API will change. Not ready for production use.
 
 ## Example
 

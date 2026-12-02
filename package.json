@@ -1,7 +1,7 @@
 {
   "name": "anybind",
   "version": "0.0.1",
-  "description": "Modern C++ bindings for every Node-API runtime. Bind to any runtime, never return `any`.",
+  "description": "Modern C++ bindings for every Node-API runtime. Bind to any runtime, but never return `any`.",
   "license": "MIT",
   "repository": {
     "type": "git",
