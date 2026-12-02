@@ -133,7 +133,7 @@ with this?_ It ships only once every release criterion below is met.
          by the library itself: the preprocessor strips them before anybind's code sees
          anything, and matching them to bindings needs a separate source-parsing tool
 4. **Binary data and async**
-   - [ ] Zero-copy `TypedArray` / `ArrayBuffer` / `Buffer` views
+   - [x] Zero-copy `TypedArray` / `ArrayBuffer` / `Buffer` views
    - [ ] Run work on a thread pool and return a `Promise`
    - [ ] Thread-safe callbacks
 5. **Polish**

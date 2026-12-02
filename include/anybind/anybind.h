@@ -133,8 +133,28 @@ struct unknown {};
 struct never {};
 /** The built-in `Date` class. */
 struct date {};
+/** The built-in `Int8Array` class. */
+struct int8_array {};
 /** The built-in `Uint8Array` class, which Node.js `Buffer` extends. */
 struct uint8_array {};
+/** The built-in `Uint8ClampedArray` class. */
+struct uint8_clamped_array {};
+/** The built-in `Int16Array` class. */
+struct int16_array {};
+/** The built-in `Uint16Array` class. */
+struct uint16_array {};
+/** The built-in `Int32Array` class. */
+struct int32_array {};
+/** The built-in `Uint32Array` class. */
+struct uint32_array {};
+/** The built-in `Float32Array` class. */
+struct float32_array {};
+/** The built-in `Float64Array` class. */
+struct float64_array {};
+/** The built-in `BigInt64Array` class. */
+struct bigint64_array {};
+/** The built-in `BigUint64Array` class. */
+struct biguint64_array {};
 /** Any typed array or `DataView` (the built-in `ArrayBufferView` interface). */
 struct array_buffer_view {};
 /** The built-in `ArrayBuffer` class. */
@@ -245,6 +265,196 @@ class bytes {
 
  private:
   std::vector<uint8_t> data_;
+};
+
+/**
+ * Non-owning, zero-copy view of raw bytes backed by any typed array, `DataView`,
+ * `ArrayBuffer`, or Node.js `Buffer`. Valid only while the JS call is active and
+ * the underlying `ArrayBuffer` is not detached.
+ *
+ * Use `anybind::bytes_view` for read-only access and `anybind::mutable_bytes_view`
+ * for in-place writes. Returning a view allocates a new `Uint8Array` copy.
+ */
+template <typename Byte>
+class basic_bytes_view {
+  static_assert(std::is_same_v<Byte, uint8_t> || std::is_same_v<Byte, const uint8_t>,
+                "anybind::basic_bytes_view<Byte>: Byte must be uint8_t or const uint8_t");
+
+ public:
+  static constexpr size_t npos = static_cast<size_t>(-1);
+
+  basic_bytes_view() noexcept = default;
+  basic_bytes_view(Byte* data, size_t size) noexcept : data_(data), size_(size) {}
+
+  template <typename Other,
+            std::enable_if_t<std::is_const_v<Byte> && std::is_same_v<Other, uint8_t>, int> = 0>
+  basic_bytes_view(basic_bytes_view<Other> other) noexcept
+      : data_(other.data()), size_(other.size()) {}
+
+  template <typename B = Byte, std::enable_if_t<std::is_const_v<B>, int> = 0>
+  basic_bytes_view(const bytes& other) noexcept : data_(other.data()), size_(other.size()) {}
+
+  template <typename B = Byte, std::enable_if_t<!std::is_const_v<B>, int> = 0>
+  basic_bytes_view(bytes& other) noexcept : data_(other.data()), size_(other.size()) {}
+
+  template <typename B = Byte, std::enable_if_t<std::is_const_v<B>, int> = 0>
+  explicit basic_bytes_view(std::string_view data) noexcept
+      : data_(reinterpret_cast<const uint8_t*>(data.data())), size_(data.size()) {}
+
+  Byte* data() const noexcept { return data_; }
+  size_t size() const noexcept { return size_; }
+  size_t byte_length() const noexcept { return size_; }
+  bool empty() const noexcept { return size_ == 0; }
+  Byte* begin() const noexcept { return data_; }
+  Byte* end() const noexcept { return data_ ? data_ + size_ : nullptr; }
+  Byte& operator[](size_t index) const noexcept { return data_[index]; }
+
+  /** The bytes as characters, for C++ APIs that take binary data as a string view. */
+  std::string_view view() const noexcept { return {reinterpret_cast<const char*>(data_), size_}; }
+
+  basic_bytes_view subspan(size_t offset, size_t count = npos) const {
+    if (offset > size_)
+      throw std::out_of_range("anybind::bytes_view::subspan: offset out of range");
+    const size_t remaining = size_ - offset;
+    const size_t len = count < remaining ? count : remaining;
+    return basic_bytes_view(data_ ? data_ + offset : nullptr, len);
+  }
+
+ private:
+  Byte* data_ = nullptr;
+  size_t size_ = 0;
+};
+
+using bytes_view = basic_bytes_view<const uint8_t>;
+using mutable_bytes_view = basic_bytes_view<uint8_t>;
+
+/**
+ * Non-owning, zero-copy view of a JavaScript `ArrayBuffer`. Rejects typed arrays
+ * and `DataView` (use `bytes_view` or `typed_array<T>` for those) as well as
+ * detached `ArrayBuffer` instances.
+ */
+template <typename Byte>
+class basic_array_buffer {
+  static_assert(std::is_same_v<Byte, uint8_t> || std::is_same_v<Byte, const uint8_t>,
+                "anybind::basic_array_buffer<Byte>: Byte must be uint8_t or const uint8_t");
+
+ public:
+  static constexpr size_t npos = static_cast<size_t>(-1);
+  basic_array_buffer() noexcept = default;
+  basic_array_buffer(Byte* data, size_t size) noexcept : data_(data), size_(size) {}
+  template <typename Other,
+            std::enable_if_t<std::is_const_v<Byte> && std::is_same_v<Other, uint8_t>, int> = 0>
+  basic_array_buffer(basic_array_buffer<Other> other) noexcept
+      : data_(other.data()), size_(other.size()) {}
+  Byte* data() const noexcept { return data_; }
+  size_t size() const noexcept { return size_; }
+  size_t byte_length() const noexcept { return size_; }
+  bool empty() const noexcept { return size_ == 0; }
+  Byte* begin() const noexcept { return data_; }
+  Byte* end() const noexcept { return data_ ? data_ + size_ : nullptr; }
+  Byte& operator[](size_t index) const noexcept { return data_[index]; }
+  bytes_view as_bytes() const noexcept { return {data_, size_}; }
+  template <typename B = Byte, std::enable_if_t<!std::is_const_v<B>, int> = 0>
+  mutable_bytes_view as_writable_bytes() const noexcept {
+    return {data_, size_};
+  }
+  basic_array_buffer subspan(size_t offset, size_t count = npos) const {
+    if (offset > size_) {
+      throw std::out_of_range("anybind::array_buffer::subspan: offset out of range");
+    }
+    const size_t remaining = size_ - offset;
+    const size_t len = count < remaining ? count : remaining;
+    return basic_array_buffer(data_ ? data_ + offset : nullptr, len);
+  }
+
+ private:
+  Byte* data_ = nullptr;
+  size_t size_ = 0;
+};
+
+using array_buffer = basic_array_buffer<uint8_t>;
+using const_array_buffer = basic_array_buffer<const uint8_t>;
+namespace detail {
+template <typename T>
+struct typed_array_traits {
+  static constexpr bool supported = false;
+};
+
+#define ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(cpp_type, napi_kind, ts_node, name_str) \
+  template <>                                                                     \
+  struct typed_array_traits<cpp_type> {                                           \
+    static constexpr bool supported = true;                                       \
+    static constexpr napi_typedarray_type napi_type = napi_kind;                  \
+    using ts = anybind::ts::ts_node;                                              \
+    static constexpr const char* ts_name = name_str;                              \
+  }
+ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(int8_t, napi_int8_array, int8_array, "Int8Array");
+ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(uint8_t, napi_uint8_array, uint8_array, "Uint8Array");
+ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(int16_t, napi_int16_array, int16_array, "Int16Array");
+ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(uint16_t, napi_uint16_array, uint16_array, "Uint16Array");
+ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(int32_t, napi_int32_array, int32_array, "Int32Array");
+ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(uint32_t, napi_uint32_array, uint32_array, "Uint32Array");
+ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(float, napi_float32_array, float32_array, "Float32Array");
+ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(double, napi_float64_array, float64_array, "Float64Array");
+ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(int64_t, napi_bigint64_array, bigint64_array, "BigInt64Array");
+ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(uint64_t, napi_biguint64_array, biguint64_array,
+                                  "BigUint64Array");
+#undef ANYBIND_DETAIL_TYPED_ARRAY_TRAITS
+}  // namespace detail
+
+/**
+ * Non-owning, zero-copy view of a JavaScript TypedArray whose element type is `T`
+ * (optionally `const`). `typed_array<uint8_t>` and `typed_array<const uint8_t>`
+ * also accept a Node.js `Buffer`. Valid only while the JS call is active and the
+ * underlying `ArrayBuffer` is not detached.
+ *
+ *  m.def("scale", [](anybind::typed_array<float> xs, float k) {
+ *    for (float& x : xs) x *= k;
+ *  });
+ */
+template <typename T>
+class typed_array {
+  static_assert(detail::typed_array_traits<std::remove_const_t<T>>::supported &&
+                    !std::is_volatile_v<T>,
+                "anybind::typed_array<T>: T must be a supported TypedArray element type "
+                "(int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, float, double, "
+                "int64_t or uint64_t, optionally const)");
+
+ public:
+  using element_type = T;
+  using value_type = std::remove_const_t<T>;
+  static constexpr size_t npos = static_cast<size_t>(-1);
+  typed_array() noexcept = default;
+  typed_array(T* data, size_t size) noexcept : data_(data), size_(size) {}
+  template <typename Other,
+            std::enable_if_t<std::is_const_v<T> && std::is_same_v<Other, value_type>, int> = 0>
+  typed_array(typed_array<Other> other) noexcept : data_(other.data()), size_(other.size()) {}
+  T* data() const noexcept { return data_; }
+  size_t size() const noexcept { return size_; }
+  size_t byte_length() const noexcept { return size_ * sizeof(value_type); }
+  bool empty() const noexcept { return size_ == 0; }
+  T* begin() const noexcept { return data_; }
+  T* end() const noexcept { return data_ ? data_ + size_ : nullptr; }
+  T& operator[](size_t index) const noexcept { return data_[index]; }
+  bytes_view as_bytes() const noexcept {
+    return {reinterpret_cast<const uint8_t*>(data_), byte_length()};
+  }
+  template <typename U = T, std::enable_if_t<!std::is_const_v<U>, int> = 0>
+  mutable_bytes_view as_writable_bytes() const noexcept {
+    return {reinterpret_cast<uint8_t*>(data_), byte_length()};
+  }
+  typed_array subspan(size_t offset, size_t count = npos) const {
+    if (offset > size_) {
+      throw std::out_of_range("anybind::typed_array::subspan: offset out of range");
+    }
+    const size_t remaining = size_ - offset;
+    const size_t len = count < remaining ? count : remaining;
+    return typed_array(data_ ? data_ + offset : nullptr, len);
+  }
+
+ private:
+  T* data_ = nullptr;
+  size_t size_ = 0;
 };
 
 /** Selects the C++ constructor taking Args... for a class binding. */
@@ -744,6 +954,79 @@ struct type_caster<std::u16string_view> {
   }
 };
 
+inline size_t typedarray_element_size(napi_typedarray_type type) noexcept {
+  switch (type) {
+    case napi_int8_array:
+    case napi_uint8_array:
+    case napi_uint8_clamped_array:
+      return 1;
+    case napi_int16_array:
+    case napi_uint16_array:
+      return 2;
+    case napi_int32_array:
+    case napi_uint32_array:
+    case napi_float32_array:
+      return 4;
+    default:
+      return 8;  // Float64Array, BigInt64Array and BigUint64Array.
+  }
+}
+
+inline void check_not_detached(napi_env env, napi_value ab) {
+  if (!ab) return;
+  bool is_ab = false;
+  check(env, napi_is_arraybuffer(env, ab, &is_ab));
+  if (!is_ab) return;  // SharedArrayBuffer cannot be detached.
+  bool detached = false;
+  check(env, napi_is_detached_arraybuffer(env, ab, &detached));
+  if (detached) throw type_error("ArrayBuffer is detached");
+}
+
+struct binary_bytes_info {
+  uint8_t* data = nullptr;
+  size_t length = 0;
+};
+
+inline binary_bytes_info extract_binary_bytes(napi_env env, napi_value value) {
+  void* data = nullptr;
+  size_t length = 0;
+  bool is = false;
+  check(env, napi_is_typedarray(env, value, &is));
+  if (is) {
+    napi_typedarray_type type;
+    size_t count = 0;
+    napi_value ab = nullptr;
+    check(env, napi_get_typedarray_info(env, value, &type, &count, &data, &ab, nullptr));
+    check_not_detached(env, ab);
+    length = count * typedarray_element_size(type);
+    return {static_cast<uint8_t*>(data), length};
+  }
+  check(env, napi_is_dataview(env, value, &is));
+  if (is) {
+    napi_value ab = nullptr;
+    check(env, napi_get_dataview_info(env, value, &length, &data, &ab, nullptr));
+    check_not_detached(env, ab);
+    return {static_cast<uint8_t*>(data), length};
+  }
+  check(env, napi_is_arraybuffer(env, value, &is));
+  if (is) {
+    check_not_detached(env, value);
+    check(env, napi_get_arraybuffer_info(env, value, &data, &length));
+    return {static_cast<uint8_t*>(data), length};
+  }
+  throw type_error("expected a typed array, DataView or ArrayBuffer");
+}
+
+inline napi_value create_uint8_array(napi_env env, const void* src, size_t size) {
+  void* data = nullptr;
+  napi_value buffer = nullptr;
+  check(env, napi_create_arraybuffer(env, size, &data, &buffer));
+  if (size > 0) std::memcpy(data, src, size);
+  napi_value result = nullptr;
+  check(env, napi_create_typedarray(env, napi_uint8_array, size, buffer, 0, &result));
+  return result;
+}
+
 template <>
 struct type_caster<anybind::bytes> {
   using ts = anybind::ts::io<
@@ -751,57 +1034,87 @@ struct type_caster<anybind::bytes> {
       anybind::ts::uint8_array>;
 
   static anybind::bytes from_js(napi_env env, napi_value value) {
-    void* data = nullptr;
-    size_t length = 0;
-    bool is = false;
-    check(env, napi_is_typedarray(env, value, &is));
-    if (is) {
-      napi_typedarray_type type;
-      size_t count = 0;
-      check(env, napi_get_typedarray_info(env, value, &type, &count, &data, nullptr, nullptr));
-      length = count * typedarray_element_size(type);
-      return anybind::bytes(data, length);
-    }
-    check(env, napi_is_dataview(env, value, &is));
-    if (is) {
-      check(env, napi_get_dataview_info(env, value, &length, &data, nullptr, nullptr));
-      return anybind::bytes(data, length);
-    }
-    check(env, napi_is_arraybuffer(env, value, &is));
-    if (is) {
-      check(env, napi_get_arraybuffer_info(env, value, &data, &length));
-      return anybind::bytes(data, length);
-    }
-    throw type_error("expected a typed array, DataView or ArrayBuffer");
+    const auto info = extract_binary_bytes(env, value);
+    return anybind::bytes(info.data, info.length);
   }
 
   static napi_value to_js(napi_env env, const anybind::bytes& value) {
+    return create_uint8_array(env, value.data(), value.size());
+  }
+};
+
+template <typename Byte>
+struct type_caster<anybind::basic_bytes_view<Byte>> {
+  using ts = anybind::ts::io<
+      anybind::ts::union_<anybind::ts::array_buffer_view, anybind::ts::array_buffer>,
+      anybind::ts::uint8_array>;
+
+  static anybind::basic_bytes_view<Byte> from_js(napi_env env, napi_value value) {
+    const auto info = extract_binary_bytes(env, value);
+    return anybind::basic_bytes_view<Byte>(info.data, info.length);
+  }
+
+  static napi_value to_js(napi_env env, anybind::basic_bytes_view<Byte> value) {
+    return create_uint8_array(env, value.data(), value.size());
+  }
+};
+
+template <typename Byte>
+struct type_caster<anybind::basic_array_buffer<Byte>> {
+  using ts = anybind::ts::array_buffer;
+
+  static anybind::basic_array_buffer<Byte> from_js(napi_env env, napi_value value) {
+    bool is = false;
+    check(env, napi_is_arraybuffer(env, value, &is));
+    if (!is) throw type_error("expected ArrayBuffer");
+    check_not_detached(env, value);
+    void* data = nullptr;
+    size_t length = 0;
+    check(env, napi_get_arraybuffer_info(env, value, &data, &length));
+    return anybind::basic_array_buffer<Byte>(static_cast<Byte*>(data), length);
+  }
+
+  static napi_value to_js(napi_env env, anybind::basic_array_buffer<Byte> value) {
     void* data = nullptr;
     napi_value buffer = nullptr;
     check(env, napi_create_arraybuffer(env, value.size(), &data, &buffer));
     if (!value.empty()) std::memcpy(data, value.data(), value.size());
-    napi_value result = nullptr;
-    check(env, napi_create_typedarray(env, napi_uint8_array, value.size(), buffer, 0, &result));
-    return result;
+    return buffer;
+  }
+};
+
+template <typename T>
+struct type_caster<anybind::typed_array<T>> {
+  using elem_t = std::remove_const_t<T>;
+  using traits = typed_array_traits<elem_t>;
+  using ts = typename traits::ts;
+
+  static anybind::typed_array<T> from_js(napi_env env, napi_value value) {
+    bool is = false;
+    check(env, napi_is_typedarray(env, value, &is));
+    if (!is) throw type_error(std::string("expected ") + traits::ts_name);
+    napi_typedarray_type type;
+    size_t count = 0;
+    void* data = nullptr;
+    napi_value ab = nullptr;
+    check(env, napi_get_typedarray_info(env, value, &type, &count, &data, &ab, nullptr));
+    if (type != traits::napi_type) throw type_error(std::string("expected ") + traits::ts_name);
+    check_not_detached(env, ab);
+    return anybind::typed_array<T>(static_cast<T*>(data), count);
   }
 
- private:
-  static size_t typedarray_element_size(napi_typedarray_type type) {
-    switch (type) {
-      case napi_int8_array:
-      case napi_uint8_array:
-      case napi_uint8_clamped_array:
-        return 1;
-      case napi_int16_array:
-      case napi_uint16_array:
-        return 2;
-      case napi_int32_array:
-      case napi_uint32_array:
-      case napi_float32_array:
-        return 4;
-      default:
-        return 8;  // Float64Array, BigInt64Array and BigUint64Array.
+  static napi_value to_js(napi_env env, anybind::typed_array<T> value) {
+    if (value.size() > std::numeric_limits<size_t>::max() / sizeof(elem_t)) {
+      throw std::length_error("anybind: typed array byte length exceeds size_t");
     }
+    const size_t byte_len = value.byte_length();
+    void* data = nullptr;
+    napi_value buffer = nullptr;
+    check(env, napi_create_arraybuffer(env, byte_len, &data, &buffer));
+    if (byte_len > 0) std::memcpy(data, value.data(), byte_len);
+    napi_value result = nullptr;
+    check(env, napi_create_typedarray(env, traits::napi_type, value.size(), buffer, 0, &result));
+    return result;
   }
 };
 
@@ -1114,7 +1427,17 @@ ANYBIND_DETAIL_TS_KINDS(null, js_kind::null);
 ANYBIND_DETAIL_TS_KINDS(undefined, js_kind::undefined);
 ANYBIND_DETAIL_TS_KINDS(never, 0u);
 ANYBIND_DETAIL_TS_KINDS(date, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(int8_array, js_kind::object);
 ANYBIND_DETAIL_TS_KINDS(uint8_array, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(uint8_clamped_array, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(int16_array, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(uint16_array, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(int32_array, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(uint32_array, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(float32_array, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(float64_array, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(bigint64_array, js_kind::object);
+ANYBIND_DETAIL_TS_KINDS(biguint64_array, js_kind::object);
 ANYBIND_DETAIL_TS_KINDS(array_buffer_view, js_kind::object);
 ANYBIND_DETAIL_TS_KINDS(array_buffer, js_kind::object);
 
@@ -1317,7 +1640,17 @@ ANYBIND_TS_PRIMITIVE(undefined, "undefined");
 ANYBIND_TS_PRIMITIVE(unknown, "unknown");
 ANYBIND_TS_PRIMITIVE(never, "never");
 ANYBIND_TS_PRIMITIVE(date, "Date");
+ANYBIND_TS_PRIMITIVE(int8_array, "Int8Array");
 ANYBIND_TS_PRIMITIVE(uint8_array, "Uint8Array");
+ANYBIND_TS_PRIMITIVE(uint8_clamped_array, "Uint8ClampedArray");
+ANYBIND_TS_PRIMITIVE(int16_array, "Int16Array");
+ANYBIND_TS_PRIMITIVE(uint16_array, "Uint16Array");
+ANYBIND_TS_PRIMITIVE(int32_array, "Int32Array");
+ANYBIND_TS_PRIMITIVE(uint32_array, "Uint32Array");
+ANYBIND_TS_PRIMITIVE(float32_array, "Float32Array");
+ANYBIND_TS_PRIMITIVE(float64_array, "Float64Array");
+ANYBIND_TS_PRIMITIVE(bigint64_array, "BigInt64Array");
+ANYBIND_TS_PRIMITIVE(biguint64_array, "BigUint64Array");
 ANYBIND_TS_PRIMITIVE(array_buffer_view, "ArrayBufferView");
 ANYBIND_TS_PRIMITIVE(array_buffer, "ArrayBuffer");
 
@@ -4476,13 +4809,49 @@ class module_ {
     }
     // TypeScript restricts some bindings or parses them as type operators.
     // Keep the built-in Record<K, V> available for dictionary signatures.
-    constexpr std::string_view restricted[] = {
-        "Record",     "Date",     "Uint8Array", "ArrayBuffer", "ArrayBufferView", "any",
-        "arguments",  "as",       "await",      "bigint",      "boolean",         "eval",
-        "implements", "infer",    "interface",  "intrinsic",   "keyof",           "let",
-        "never",      "number",   "object",     "package",     "private",         "protected",
-        "public",     "readonly", "static",     "string",      "symbol",          "undefined",
-        "unique",     "unknown",  "yield"};
+    constexpr std::string_view restricted[] = {"Record",
+                                               "Date",
+                                               "Int8Array",
+                                               "Uint8Array",
+                                               "Uint8ClampedArray",
+                                               "Int16Array",
+                                               "Uint16Array",
+                                               "Int32Array",
+                                               "Uint32Array",
+                                               "Float32Array",
+                                               "Float64Array",
+                                               "BigInt64Array",
+                                               "BigUint64Array",
+                                               "ArrayBuffer",
+                                               "ArrayBufferView",
+                                               "any",
+                                               "arguments",
+                                               "as",
+                                               "await",
+                                               "bigint",
+                                               "boolean",
+                                               "eval",
+                                               "implements",
+                                               "infer",
+                                               "interface",
+                                               "intrinsic",
+                                               "keyof",
+                                               "let",
+                                               "never",
+                                               "number",
+                                               "object",
+                                               "package",
+                                               "private",
+                                               "protected",
+                                               "public",
+                                               "readonly",
+                                               "static",
+                                               "string",
+                                               "symbol",
+                                               "undefined",
+                                               "unique",
+                                               "unknown",
+                                               "yield"};
     bool needs_alias = false;
     for (auto word : restricted) {
       if (word == name) needs_alias = true;

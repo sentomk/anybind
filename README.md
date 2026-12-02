@@ -272,14 +272,17 @@ anybind::enum_<Perm>(m, "Perm", anybind::flags).value("Read", Perm::Read).value(
 Besides numbers, `bool`, containers, `std::optional`, `std::variant` and bound classes,
 these types convert in parameters and results:
 
-| C++                                                                  | JavaScript                                                                       | TypeScript                                            |
-| -------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `std::string`, `std::string_view`                                    | string, as UTF-8                                                                 | `string`                                              |
-| `std::u16string`, `std::u16string_view`                              | string, as UTF-16                                                                | `string`                                              |
-| `anybind::bytes`                                                     | any typed array, `DataView` or `ArrayBuffer` in (copied); a new `Uint8Array` out | `ArrayBufferView \| ArrayBuffer` in, `Uint8Array` out |
-| `std::map` / `std::unordered_map` with `std::string` or integer keys | plain object                                                                     | `Record<string, V>` / `Record<number, V>`             |
-| `std::chrono::duration<Rep, Period>`                                 | number of milliseconds                                                           | `number`                                              |
-| `std::chrono::system_clock::time_point`                              | `Date`                                                                           | `Date`                                                |
+| C++                                                                  | JavaScript                                                                                | TypeScript                                            |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `std::string`, `std::string_view`                                    | string, as UTF-8                                                                          | `string`                                              |
+| `std::u16string`, `std::u16string_view`                              | string, as UTF-16                                                                         | `string`                                              |
+| `anybind::bytes`                                                     | any typed array, `DataView` or `ArrayBuffer` in (copied); a new `Uint8Array` out          | `ArrayBufferView \| ArrayBuffer` in, `Uint8Array` out |
+| `anybind::bytes_view`, `anybind::mutable_bytes_view`                 | any typed array, `DataView`, `ArrayBuffer` or `Buffer` in (zero-copy); `Uint8Array` out   | `ArrayBufferView \| ArrayBuffer` in, `Uint8Array` out |
+| `anybind::typed_array<T>` (mutable or `const T`)                     | matching typed array in (zero-copy; `uint8_t` accepts `Buffer`); matching typed array out | `Int8Array`, `Uint8Array`, `Float32Array`, etc.       |
+| `anybind::array_buffer`, `anybind::const_array_buffer`               | `ArrayBuffer` in (zero-copy); new `ArrayBuffer` out                                       | `ArrayBuffer`                                         |
+| `std::map` / `std::unordered_map` with `std::string` or integer keys | plain object                                                                              | `Record<string, V>` / `Record<number, V>`             |
+| `std::chrono::duration<Rep, Period>`                                 | number of milliseconds                                                                    | `number`                                              |
+| `std::chrono::system_clock::time_point`                              | `Date`                                                                                    | `Date`                                                |
 
 As with `std::string_view`, a `std::u16string_view` parameter must be top level, not
 inside a container. Integer map keys must be written the way JavaScript writes them
