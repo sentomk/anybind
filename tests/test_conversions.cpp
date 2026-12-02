@@ -65,10 +65,12 @@ ANYBIND_MODULE(test_conversions, m) {
   m.def("secondsIn", [](std::chrono::seconds s) { return s.count(); }, "duration"_a);
   m.def("nanosIn", [](std::chrono::nanoseconds ns) { return ns.count(); }, "duration"_a);
   m.def("halfSecond", [] { return std::chrono::duration<double>(0.5); });
-  // 300,000 years: beyond the +/-8.64e15 ms a Date can hold.
+  // 300,000 years: beyond the +/-8.64e15 ms a Date can hold. std::chrono::hours may count
+  // with a 32-bit int (MSVC), which this would overflow, so the count is 64-bit.
+  using long_hours = std::chrono::duration<int64_t, std::ratio<3600>>;
   m.def("tooLate", [] {
-    return std::chrono::time_point<system_clock, std::chrono::hours>(
-        std::chrono::hours(int64_t{24} * 365 * 300000));
+    return std::chrono::time_point<system_clock, long_hours>(
+        long_hours(int64_t{24} * 365 * 300000));
   });
 
   anybind::class_<Moment>(m, "Date");
