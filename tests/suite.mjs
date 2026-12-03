@@ -2493,8 +2493,13 @@ export function registerTests(test) {
     });
 
     // Terminating a Worker while native threads are calling into its callbacks must not
-    // touch the freed handles: the calls fail and the threads wind down.
-    for (let i = 0; i < 50; i++) {
+    // touch the freed handles: the calls fail and the threads wind down. Deno 2.x does not
+    // close threadsafe functions when a Worker terminates, so there every call keeps
+    // succeeding and queues work for the dead Worker that is never freed: millions of
+    // calls exhaust the runner's memory.
+    const workerTeardownRounds =
+      typeof globalThis.Deno === "undefined" ? 50 : 0;
+    for (let i = 0; i < workerTeardownRounds; i++) {
       const worker = new Worker(new URL("./worker_tsfn.mjs", import.meta.url), {
         workerData: { tsfnPath, emitParallel: true },
       });
