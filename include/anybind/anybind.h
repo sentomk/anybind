@@ -5089,31 +5089,35 @@ class threadsafe_function<R(Args...)> {
   /**
    * Queues a call on the JS thread and returns a `std::future<R>` settled with
    * the JS callback's return value (or any JS/conversion error). Safe to call
-   * from any thread, including the JS thread when the queue is unbounded.
+   * from any thread. Blocks while a bounded queue is full, except on the JS
+   * thread, where waiting would deadlock: there the future fails instead.
    */
   std::future<R> call_async(Args... args) const {
     auto payload = std::make_unique<detail::tsfn_payload<R, Args...>>(
         std::tuple<std::decay_t<Args>...>(std::forward<Args>(args)...), true);
     std::future<R> future = payload->promise->get_future();
-    if (!enqueue(std::move(payload), napi_tsfn_blocking)) {
+    const napi_status status = enqueue(std::move(payload), napi_tsfn_blocking);
+    if (status != napi_ok) {
       std::promise<R> failed;
-      failed.set_exception(std::make_exception_ptr(
-          std::runtime_error("anybind::threadsafe_function: callback is closed")));
+      failed.set_exception(std::make_exception_ptr(std::runtime_error(
+          status == napi_queue_full ? "anybind::threadsafe_function: queue is full"
+                                    : "anybind::threadsafe_function: callback is closed")));
       return failed.get_future();
     }
     return future;
   }
 
   /**
-   * Queues a fire-and-forget call on the JS thread (blocking if the queue is
-   * bounded and full). Returns `false` if the callback is empty, released,
-   * aborted, or closing.
+   * Queues a fire-and-forget call on the JS thread, blocking while a bounded
+   * queue is full. On the JS thread itself, where waiting would deadlock, it
+   * does not block. Returns `false` if the call was not queued: the queue is
+   * full on the JS thread, or the callback is empty, released, aborted, or closing.
    */
   template <typename Ret = R, std::enable_if_t<std::is_void_v<Ret>, int> = 0>
   bool call(Args... args) const {
     return enqueue(std::make_unique<detail::tsfn_payload<R, Args...>>(
                        std::tuple<std::decay_t<Args>...>(std::forward<Args>(args)...), false),
-                   napi_tsfn_blocking);
+                   napi_tsfn_blocking) == napi_ok;
   }
 
   /**
@@ -5124,7 +5128,7 @@ class threadsafe_function<R(Args...)> {
   bool try_call(Args... args) const {
     return enqueue(std::make_unique<detail::tsfn_payload<R, Args...>>(
                        std::tuple<std::decay_t<Args>...>(std::forward<Args>(args)...), false),
-                   napi_tsfn_nonblocking);
+                   napi_tsfn_nonblocking) == napi_ok;
   }
 
   /**
@@ -5204,16 +5208,18 @@ class threadsafe_function<R(Args...)> {
     return threadsafe_function(std::move(state));
   }
 
-  bool enqueue(std::unique_ptr<detail::tsfn_payload<R, Args...>> payload,
-               napi_threadsafe_function_call_mode mode) const noexcept {
-    if (!state_) return false;
+  napi_status enqueue(std::unique_ptr<detail::tsfn_payload<R, Args...>> payload,
+                      napi_threadsafe_function_call_mode mode) const noexcept {
+    if (!state_) return napi_closing;
+    // Only the JS thread drains the queue, so it must never wait for space in it.
+    if (std::this_thread::get_id() == state_->js_thread) mode = napi_tsfn_nonblocking;
     napi_threadsafe_function handle = nullptr;
     {
       std::lock_guard<std::recursive_mutex> lock(state_->mutex);
-      if (state_->closed || state_->tsfn == nullptr) return false;
+      if (state_->closed || state_->tsfn == nullptr) return napi_closing;
       if (napi_acquire_threadsafe_function(state_->tsfn) != napi_ok) {
         state_->closed = true;
-        return false;
+        return napi_closing;
       }
       handle = state_->tsfn;
       ++state_->in_flight;
@@ -5227,7 +5233,7 @@ class threadsafe_function<R(Args...)> {
       std::lock_guard<std::recursive_mutex> lock(state_->mutex);
       if (--state_->in_flight == 0) state_->idle.notify_all();
     }
-    return status == napi_ok;
+    return status;
   }
 
   std::shared_ptr<detail::tsfn_state> state_;

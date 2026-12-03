@@ -101,6 +101,27 @@ ANYBIND_MODULE(test_tsfn, m) {
       },
       "fn"_a);
 
+  // Blocking calls on the JS thread must not wait for a full bounded queue: only the JS
+  // thread drains it, so they fail instead of deadlocking.
+  m.def(
+      "boundedCallOnJsThread",
+      [](anybind::function fn) {
+        auto tsfn = anybind::threadsafe_function<void(int)>::create(fn, 1, "boundedCall");
+        std::vector<bool> accepted;
+        accepted.push_back(tsfn.call(1));
+        accepted.push_back(tsfn.call(2));
+        bool future_failed = false;
+        try {
+          tsfn.call_async(3).get();
+        } catch (const std::runtime_error&) {
+          future_failed = true;
+        }
+        accepted.push_back(!future_failed);
+        tsfn.release();
+        return accepted;
+      },
+      "fn"_a);
+
   // Explicit release() and abort() mark the handle closed and reject further calls.
   m.def(
       "releaseAndCall",

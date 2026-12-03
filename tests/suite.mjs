@@ -2440,6 +2440,18 @@ export function registerTests(test) {
     assert.deepEqual(accepted, [true, false, false]);
     assert.deepEqual(bounded, [1]);
 
+    // On the JS thread, call() and call_async() fail on a full bounded queue instead of
+    // blocking the thread that would drain it.
+    const blocked = [];
+    await new Promise((resolve) => {
+      accepted = t.boundedCallOnJsThread((n) => {
+        blocked.push(n);
+        resolve();
+      });
+    });
+    assert.deepEqual(accepted, [true, false, false]);
+    assert.deepEqual(blocked, [1]);
+
     // release() and abort() close the handle cleanly.
     assert.equal(
       t.releaseAndCall(() => {}),

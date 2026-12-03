@@ -317,6 +317,77 @@ in the binding:
 - **64-bit integers.** Plain 64-bit integers convert to `number` only within the safe
   integer range; use `anybind::bigint<T>` for full precision.
 
+### Zero-copy views
+
+`bytes_view`, `typed_array<T>` and `array_buffer` point straight into JavaScript memory.
+Nothing is copied, so they come with rules that the compiler cannot check:
+
+- **A view is valid only during the call.** Do not store it or capture it in
+  `anybind::async` or a thread. Copy what you keep into `anybind::bytes` or a
+  `std::vector`.
+- **JavaScript still owns the memory.** If the binding calls back into JavaScript while
+  it holds a view, the callback can change the data, or transfer or detach the
+  `ArrayBuffer` (`postMessage`, `ArrayBuffer.prototype.transfer`), which leaves the view
+  dangling. A typed array backed by a `SharedArrayBuffer` can change at any time.
+- **Element types are exact.** `typed_array<T>` takes the fixed-width types listed in
+  the table above: write `int64_t`, not `long` or `size_t`, which are a different type
+  on some platforms.
+
+## Async work and threads
+
+Return `anybind::async(...)` to run work on the Node-API thread pool. The function
+returns a `Promise` at once, which resolves with the converted result, or rejects with
+the error the work threw:
+
+```cpp
+m.def("checksum", [](anybind::bytes data) {
+  return anybind::async("checksum", [data = std::move(data)] { return crc32(data); });
+}, "data"_a);
+```
+
+```ts
+export function checksum(data: ArrayBufferView | ArrayBuffer): Promise<number>;
+```
+
+The work runs on another thread while JavaScript keeps going, so it must own everything
+it uses:
+
+- **Capture copies, not views.** Take `std::string` or `anybind::bytes` parameters and
+  move them into the lambda. Views, JS handles (`anybind::value`, `object`, `function`)
+  and `std::function` callbacks from JavaScript must not be used off the JS thread.
+- **Keep instances alive.** A method that captures `this` dangles once the JS object is
+  collected. Hold the class in a `std::shared_ptr` (`class_<T, std::shared_ptr<T>>`),
+  derive it from `std::enable_shared_from_this`, and capture `shared_from_this()`.
+- **Do not call into JavaScript.** Report progress with a `threadsafe_function`.
+
+To call JavaScript from other threads, take an `anybind::threadsafe_function<R(Args...)>`
+parameter. It accepts a JS function and can be copied to any thread:
+
+```cpp
+m.def("watch", [](std::string path, anybind::threadsafe_function<void(std::string)> on_change) {
+  std::thread([path, on_change = std::move(on_change)] {
+    while (auto event = next_event(path)) on_change(*event);
+  }).detach();
+}, "path"_a, "onChange"_a);
+```
+
+- `call(args...)` queues a call and returns `false` if it was not queued. `try_call`
+  never waits for room in a bounded queue. `call_async` returns a `std::future` of the
+  callback's result. With a non-`void` result, `call` blocks until JavaScript returns,
+  so it throws on the JS thread itself.
+- Parameters get an unbounded queue. `threadsafe_function<Sig>::create(fn, max_queue_size)`
+  makes a bounded one, where calls wait for room, except on the JS thread: only that
+  thread empties the queue, so there calls fail instead of waiting forever.
+- Arguments and results cross threads by value: views and JS handles are rejected at
+  compile time.
+- **The process stays alive** while any copy is held. Destroy the copies or call
+  `release()` when done, or call `unref()` on the JS thread to let the process exit
+  anyway.
+- **Threads can outlive the environment.** When a Worker exits, its calls fail and
+  return `false`, but the addon may then be unloaded under a thread that is still
+  running. Stop and join your threads when the environment shuts down, for example in
+  the destructor of a type held with `anybind::env_data<T>(env)`.
+
 ## Documentation comments
 
 Pass `anybind::doc("...")` directly after a bound callable, constructor signature,
@@ -352,17 +423,16 @@ preprocessor removes them before anybind sees the bindings.
   `node-addon-api` dependency.
 - **Never `any`.** TypeScript declarations are generated from C++ types.
 - **Small and fast to compile.** Header-only, C++17, minimal template bloat.
-- **Modern C++.** C++20 coroutines ↔ Promises, zero-copy TypedArrays (planned).
+- **Modern C++.** Zero-copy typed arrays, thread-pool work returned as Promises, and
+  C++20 coroutines ↔ Promises (planned).
 
 ## Roadmap
 
-Done so far: free functions and lambdas (`bool`, arithmetic types, `std::string`), argument
-type checking, C++ exceptions → JS errors, named arguments with defaults, `.d.ts`
-generation, and Windows support.
-
-Next is **0.1.0**, the first release meant for real use: classes, STL types, `bigint`,
-callbacks, zero-copy buffers and async. See [ROADMAP.md](ROADMAP.md) for the full plan and
-release criteria.
+Apart from a pass over error messages, the features planned for **0.1.0**, the first
+release meant for real use, are in place: classes, STL types, `bigint`, callbacks,
+zero-copy buffers, async work and thread-safe callbacks. The release waits on its criteria: three real libraries bound, CI across
+runtimes, a comparison with `node-addon-api`, documentation and an API review. See
+[ROADMAP.md](ROADMAP.md) for the full plan.
 
 ## Development
 
