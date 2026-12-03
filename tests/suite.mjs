@@ -64,7 +64,7 @@ export function registerTests(test) {
     assert.throws(() => m.add(Number.NaN, 0), TypeError);
     assert.throws(() => m.add(1), {
       name: "TypeError",
-      message: /expected at least 2 argument\(s\), got 1/,
+      message: /^add\(\): expected at least 2 arguments, got 1$/,
     });
     assert.throws(() => m.greet(42), {
       name: "TypeError",
@@ -170,7 +170,7 @@ export function registerTests(test) {
   test("includes parameter names and arity ranges in TypeError messages", () => {
     assert.throws(() => m.power(), {
       name: "TypeError",
-      message: /expected at least 1 argument\(s\), got 0/,
+      message: /expected at least 1 argument, got 0/,
     });
     assert.throws(() => m.power(2, "bad"), {
       name: "TypeError",
@@ -180,6 +180,72 @@ export function registerTests(test) {
       name: "TypeError",
       message: /argument 2 \(id\): expected number/,
     });
+  });
+
+  test("names the callee and the received value in TypeError messages", () => {
+    const load = (name) =>
+      require(
+        fileURLToPath(
+          new URL(`../build/tests/test_${name}.node`, import.meta.url),
+        ),
+      );
+    const stl = load("stl");
+    const c = load("classes");
+    const bin = load("binary");
+    const cases = [
+      [
+        () => m.greet(undefined),
+        "greet(): argument 1: expected string, got undefined",
+      ],
+      [() => m.greet(null), "greet(): argument 1: expected string, got null"],
+      [() => m.greet(true), "greet(): argument 1: expected string, got true"],
+      [() => m.greet(5n), "greet(): argument 1: expected string, got 5n"],
+      [() => m.greet([]), "greet(): argument 1: expected string, got array"],
+      [
+        () => m.negate("x"),
+        "negate(): argument 1: expected boolean, got string",
+      ],
+      [
+        () => stl.sumInts([1, 2 ** 40]),
+        "sumInts(): argument 1 (nums): element 1: expected an integer from -2147483648 to 2147483647, got 1099511627776",
+      ],
+      [
+        () => stl.echoIntMap({ abc: "x" }),
+        "echoIntMap(): argument 1 (names): property 'abc': expected an integer key from -2147483648 to 2147483647",
+      ],
+      [
+        () => bin.sumBytes(new Date(0)),
+        "sumBytes(): argument 1 (data): expected a typed array, DataView or ArrayBuffer, got Date",
+      ],
+      [
+        () => bin.sumUint8(new Int16Array(1)),
+        "sumUint8(): argument 1 (values): expected Uint8Array, got Int16Array",
+      ],
+      [
+        () => c.useLater(new c.Counter()),
+        "useLater(): argument 1 (later): expected Later, got Counter",
+      ],
+      [
+        () => c.Counter.prototype.value.call(new c.Sample(1)),
+        "Counter.value(): expected this to be Counter, got Sample",
+      ],
+      [
+        () => c.Counter(),
+        "Class constructor Counter cannot be invoked without 'new'",
+      ],
+      [() => new c.Counter.pick(1), "Counter.pick is not a constructor"],
+      [
+        () =>
+          Object.getOwnPropertyDescriptor(
+            c.Counter.prototype,
+            "count",
+          ).set.call(new c.Counter()),
+        "Counter.count: expected a value to set, got no arguments",
+      ],
+    ];
+    for (const [fn, message] of cases) {
+      assert.throws(fn, { name: "TypeError", message });
+    }
   });
 
   test("emits named and optional parameters in .d.ts", () => {
@@ -248,7 +314,8 @@ export function registerTests(test) {
   test("rejects numbers outside the range of float", () => {
     assert.throws(() => m.scale(1, 1e300), {
       name: "TypeError",
-      message: /argument 2: expected a number in the range/,
+      message:
+        /^scale\(\): argument 2: expected a number from -3\.4028234663852886e\+38 to 3\.4028234663852886e\+38, got 1e\+300$/,
     });
     assert.throws(() => m.scale(1, -1e300), TypeError);
     // Rounding, infinities and NaN are still accepted.
@@ -620,12 +687,12 @@ export function registerTests(test) {
     assert.equal(stl.optLead(undefined, 5), 5);
     assert.throws(() => stl.optTail(), {
       name: "TypeError",
-      message: /expected at least 1 argument\(s\), got 0/,
+      message: /expected at least 1 argument, got 0/,
     });
     // A non-trailing optional stays positional: it accepts undefined but cannot be skipped.
     assert.throws(() => stl.optLead(), {
       name: "TypeError",
-      message: /expected at least 2 argument\(s\), got 0/,
+      message: /expected at least 2 arguments, got 0/,
     });
     assert.match(
       stl.__anybind_dts__,
@@ -666,7 +733,8 @@ export function registerTests(test) {
     assert.deepEqual(stl.bigArr(twenty), twenty);
     assert.throws(() => stl.scaleVec3([1, 2]), {
       name: "TypeError",
-      message: /argument 1 \(v\): expected array of length 3, got 2/,
+      message:
+        /argument 1 \(v\): expected array of length 3, got array of length 2/,
     });
     assert.throws(() => stl.scaleVec3([1, "x", 3]), {
       name: "TypeError",
@@ -933,7 +1001,7 @@ export function registerTests(test) {
     });
     assert.throws(() => add5(), {
       name: "TypeError",
-      message: /expected at least 1 argument\(s\), got 0/,
+      message: /expected at least 1 argument, got 0/,
     });
 
     // Trailing std::optional parameters of a returned function may be omitted.
@@ -1068,7 +1136,7 @@ export function registerTests(test) {
         assert.equal(err.name, "TypeError");
         assert.match(
           err.message,
-          /^no overload of describe\(\) matches the arguments:/,
+          /^describe\(\): no overload matches the arguments:/,
         );
         assert.match(
           err.message,
@@ -1084,7 +1152,7 @@ export function registerTests(test) {
     assert.throws(() => ov.area(), {
       name: "TypeError",
       message:
-        /area\(side: number\): number\n {4}expected at least 1 argument\(s\), got 0/,
+        /area\(side: number\): number\n {4}expected at least 1 argument, got 0/,
     });
 
     // A TypeError from the function body propagates instead of trying the next overload.
@@ -1241,7 +1309,7 @@ export function registerTests(test) {
     ]) {
       assert.throws(() => pick.call(receiver, "bad"), {
         name: "TypeError",
-        message: /instance of Counter as this/,
+        message: /expected this to be Counter, got/,
       });
     }
   });
@@ -1265,7 +1333,7 @@ export function registerTests(test) {
     assert.equal(pick(7), 7);
     assert.equal(pick.call(null, "ok"), "ok");
     assert.equal(new Counter().pick(7), "int");
-    assert.throws(() => pick({}), /no overload of Counter\.pick/);
+    assert.throws(() => pick({}), /Counter\.pick\(\): no overload matches/);
     assert.throws(() => new Counter.pick(7), TypeError);
 
     let calls = 0;
@@ -1348,7 +1416,10 @@ export function registerTests(test) {
       () => {
         first.count = "bad";
       },
-      { name: "TypeError", message: "Counter.count: expected number" },
+      {
+        name: "TypeError",
+        message: "Counter.count: expected number, got string",
+      },
     );
     assert.throws(
       () => {
@@ -1361,11 +1432,11 @@ export function registerTests(test) {
     for (const receiver of [{}, Object.create(first), new Sample(1)]) {
       assert.throws(
         () => desc.get.call(receiver),
-        /instance of Counter as this/,
+        /expected this to be Counter, got/,
       );
       assert.throws(
         () => desc.set.call(receiver, "bad"),
-        /instance of Counter as this/,
+        /expected this to be Counter, got/,
       );
     }
   });
@@ -1383,7 +1454,7 @@ export function registerTests(test) {
     assert.equal(selected("abc", undefined), "abc/8");
     assert.equal(selected("abc", 3), "abc/3");
     assert.equal(selected(1, 2, "extra"), "pair");
-    assert.throws(() => new c.Sample(), /no overload of Sample/);
+    assert.throws(() => new c.Sample(), /new Sample\(\): no overload matches/);
     assert.throws(() => new c.Sample({}), /argument 1 \(value\)/);
     assert.throws(() => new c.Sample(-1), {
       name: "TypeError",
@@ -1578,7 +1649,7 @@ export function registerTests(test) {
       assert.throws(() => e.combine(value, 0), {
         name: "TypeError",
         message:
-          /argument 1 \(a\): expected (an integer value of enum Perm|number)/,
+          /argument 1 \(a\): expected an? (integer )?value of enum Perm, got /,
       });
     }
     assert.match(e.__anybind_dts__, /export type Perm = number;/);
@@ -1704,7 +1775,10 @@ export function registerTests(test) {
     assert.equal(o.read(view), 42);
     assert.throws(() => o.change(view), /mutable instance/);
     assert.throws(() => o.changePtr(view), /mutable instance/);
-    assert.throws(() => o.sharedItem(new o.DerivedItem()), /shared_ptr-held/);
+    assert.throws(
+      () => o.sharedItem(new o.DerivedItem()),
+      /owned by std::shared_ptr/,
+    );
     assert.throws(() => o.leafValue(new o.Item(1)), /expected LeafItem/);
     assert.throws(() => o.read(new o.Parent()), /expected Item/);
     assert.throws(
@@ -1946,7 +2020,10 @@ export function registerTests(test) {
     assert.throws(() => o.alias(readOnly), /mutable instance/);
     assert.equal(o.sharedItem(o.newSharedItem()).value, 19);
     for (const value of [new o.Item(0), child]) {
-      assert.throws(() => o.sharedItem(value), /shared_ptr-held instance/);
+      assert.throws(
+        () => o.sharedItem(value),
+        /owned by std::shared_ptr, got one that is borrowed or uniquely owned/,
+      );
     }
     assert.match(o.__anybind_dts__, /allocate\(n: number\): Unique \| null;/);
     assert.match(
@@ -2125,7 +2202,8 @@ export function registerTests(test) {
     assert.equal(c.halfSecond(), 500);
     assert.throws(() => c.secondsIn(1500), {
       name: "TypeError",
-      message: /convert exactly to the C\+\+ duration's units/,
+      message:
+        /^secondsIn\(\): argument 1 \(duration\): expected milliseconds that are a whole number of seconds, got 1500$/,
     });
     assert.throws(() => c.secondsIn(Number.NaN), TypeError);
     assert.throws(() => c.secondsIn(Number.POSITIVE_INFINITY), TypeError);
@@ -2707,12 +2785,14 @@ export function registerTests(test) {
     // Reject out-of-range bigints, unsafe/fractional numbers, and bad types.
     assert.throws(() => bi.echoI64(I64_MAX + 1n), {
       name: "TypeError",
-      message: /argument 1 \(v\): expected a 64-bit signed integer/,
+      message:
+        /argument 1 \(v\): expected a bigint from -9223372036854775808n to 9223372036854775807n, got 9223372036854775808n$/,
     });
     assert.throws(() => bi.echoI64(I64_MIN - 1n), TypeError);
     assert.throws(() => bi.echoU64(-1n), {
       name: "TypeError",
-      message: /argument 1 \(v\): expected a 64-bit unsigned integer/,
+      message:
+        /argument 1 \(v\): expected a bigint from 0n to 18446744073709551615n, got -1n$/,
     });
     assert.throws(() => bi.echoU64(U64_MAX + 1n), TypeError);
     assert.throws(() => bi.echoU64(-1), TypeError);

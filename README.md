@@ -34,7 +34,7 @@ anybind_generate_dts(example)   # writes build/example.d.ts during the build
 ```js
 const m = require("./build/example.node");
 m.add(1, 2); // 3
-m.add("1", 2); // TypeError: argument 1: expected number
+m.add("1", 2); // TypeError: add(): argument 1: expected number, got string
 ```
 
 ```ts
@@ -393,6 +393,36 @@ m.def("watch", [](std::string path, anybind::threadsafe_function<void(std::strin
   running. Stop and join your threads when the environment shuts down, for example in
   the destructor of a type held with `anybind::env_data<T>(env)`.
 
+## Errors
+
+Arguments that do not convert raise a `TypeError` that names the callee, the argument,
+where inside it the problem is, what was expected and what was received:
+
+```text
+sumInts(): argument 1 (nums): element 2: expected an integer from -2147483648 to 2147483647, got 1.5
+Counter.add(): expected at least 1 argument, got 0
+Counter.count: expected number, got string
+useLater(): argument 1 (later): expected Later, got Counter
+```
+
+- The callee is `fn()`, `Class.method()` or `new Class()`; property setters use
+  `Class.property`. Functions C++ returns to JS have no name, so their messages start
+  at the argument.
+- Nested values add `element <i>` for arrays and tuples and `property '<key>'` for
+  objects, structs and maps.
+- `got` shows numbers, bigints, booleans, `undefined` and `null` by value, and anything
+  else by its type: `string`, `array`, `object`, `Date`, `Uint8Array`, or the name of a
+  bound class. Strings and object contents are never printed.
+- Ranges are given in JS terms, such as `an integer from 0 to 255`.
+- When no overload matches, the message lists every overload with the reason it did not
+  match.
+
+Exceptions thrown by bound C++ code become JS errors: `anybind::type_error` a
+`TypeError`, an exception from a JS callback (`anybind::js_error`) the error it started
+as, and any other `std::exception` an `Error` with its `what()` text. Messages that start
+with `anybind:` report a mistake in the binding code rather than in the caller's
+arguments.
+
 ## Documentation comments
 
 Pass `anybind::doc("...")` directly after a bound callable, constructor signature,
@@ -433,10 +463,11 @@ preprocessor removes them before anybind sees the bindings.
 
 ## Roadmap
 
-Apart from a pass over error messages, the features planned for **0.1.0**, the first
-release meant for real use, are in place: classes, STL types, `bigint`, callbacks,
-zero-copy buffers, async work and thread-safe callbacks. The release waits on its criteria: three real libraries bound, CI across
-runtimes, a comparison with `node-addon-api`, documentation and an API review. See
+The features planned for **0.1.0**, the first release meant for real use, are in
+place: classes, STL types, `bigint`, callbacks, zero-copy buffers, async work,
+thread-safe callbacks and consistent error messages. The release waits on its criteria:
+three real libraries bound, CI across runtimes, a comparison with `node-addon-api`,
+documentation and an API review. See
 [ROADMAP.md](ROADMAP.md) for the full plan.
 
 ## Development
