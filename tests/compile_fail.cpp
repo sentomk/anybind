@@ -5,7 +5,9 @@
  * parameter of a bound class. Cases 9 and 10: a missing parent for a borrowed
  * view and an attempt to take unique ownership from JS. Case 11: an anybind::doc
  * after the arg specifications instead of directly after the callable. Case 12: a
- * callable bound as an instance method without taking the instance first.
+ * callable bound as an instance method without taking the instance first. Cases
+ * 13 and 14: returning a JS handle from `anybind::async` and taking an
+ * `anybind::async_task` as a parameter.
  * Case 0 is the control: the same bindings with owning std::string compile.
  * Built on demand by tests/compile_fail.test.mjs (targets are EXCLUDE_FROM_ALL).
  */
@@ -50,6 +52,7 @@ ANYBIND_MODULE(compile_fail, m) {
   m.def("f8", [](const Bound&) {});
   m.def("f9", [](int x) { return x; }, anybind::doc("Returns x."), anybind::arg("x"));
   anybind::class_<Text>(m, "Text").def("size", [](const Text& t) { return t.value.size(); });
+  m.def("f10", [] { return anybind::async([] { return 42; }); });
 #elif ANYBIND_CF_CASE == 1
   m.def("f", [](std::vector<std::string_view> v) { return v.size() > 0; });
 #elif ANYBIND_CF_CASE == 2
@@ -77,7 +80,11 @@ ANYBIND_MODULE(compile_fail, m) {
   m.def("f", [](int x) { return x; }, anybind::arg("x"), anybind::doc("Returns x."));
 #elif ANYBIND_CF_CASE == 12
   anybind::class_<Text>(m, "Text").def("size", [](int x) { return x; });
+#elif ANYBIND_CF_CASE == 13
+  m.def("f", [] { return anybind::async([] { return anybind::value{}; }); });
+#elif ANYBIND_CF_CASE == 14
+  m.def("f", [](anybind::async_task<int>) {});
 #else
-#error "ANYBIND_CF_CASE must be 0..12"
+#error "ANYBIND_CF_CASE must be 0..14"
 #endif
 }

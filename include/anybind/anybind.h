@@ -172,6 +172,10 @@ struct literal {
 template <typename T>
 struct array {};
 
+/** The built-in `Promise<T>` class. */
+template <typename T>
+struct promise {};
+
 template <typename... Ts>
 struct tuple {};
 
@@ -1453,6 +1457,9 @@ struct ts_kinds<anybind::ts::literal<V>>
 template <typename T>
 struct ts_kinds<anybind::ts::array<T>> : std::integral_constant<uint32_t, js_kind::array> {};
 
+template <typename T>
+struct ts_kinds<anybind::ts::promise<T>> : std::integral_constant<uint32_t, js_kind::object> {};
+
 template <typename... Ts>
 struct ts_kinds<anybind::ts::tuple<Ts...>> : std::integral_constant<uint32_t, js_kind::array> {};
 
@@ -1681,6 +1688,16 @@ struct ts_serializer<anybind::ts::array<T>> {
   static void write(std::string& out, const ts_context& ctx) {
     ts_write_wrapped<T, Dir, 2>(out, ctx);
     out += "[]";
+  }
+};
+
+template <typename T>
+struct ts_serializer<anybind::ts::promise<T>> {
+  template <ts_dir Dir>
+  static void write(std::string& out, const ts_context& ctx) {
+    out += "Promise<";
+    ts_write_wrapped<T, Dir, 0>(out, ctx);
+    out += '>';
   }
 };
 
@@ -4597,6 +4614,239 @@ struct type_caster<std::function<R(Args...)>> {
 
 }  // namespace detail
 
+/* === Thread pool async work and Promises === */
+
+template <typename R>
+class async_task;
+
+namespace detail {
+
+template <typename>
+inline constexpr bool always_false_v = false;
+
+template <typename R>
+struct async_callable_base {
+  virtual ~async_callable_base() = default;
+  virtual R invoke() = 0;
+};
+
+template <typename R, typename Fn>
+struct async_callable_impl final : async_callable_base<R> {
+  Fn fn;
+  template <typename F>
+  explicit async_callable_impl(F&& f) : fn(std::forward<F>(f)) {}
+  R invoke() override { return fn(); }
+};
+
+template <typename R, typename Fn>
+anybind::async_task<R> make_async_task(std::string name, Fn&& fn);
+
+inline napi_value create_js_error(napi_env env, const char* message,
+                                  bool is_type_error = false) noexcept {
+  napi_value msg = nullptr;
+  napi_value err = nullptr;
+  if (napi_create_string_utf8(env, message ? message : "unknown error", NAPI_AUTO_LENGTH, &msg) !=
+      napi_ok) {
+    return nullptr;
+  }
+  const napi_status status = is_type_error ? napi_create_type_error(env, nullptr, msg, &err)
+                                           : napi_create_error(env, nullptr, msg, &err);
+  return status == napi_ok ? err : nullptr;
+}
+
+inline napi_value exception_to_js_error(napi_env env, std::exception_ptr ep) noexcept {
+  try {
+    std::rethrow_exception(ep);
+  } catch (const error_already_set&) {
+    napi_value pending = nullptr;
+    if (napi_get_and_clear_last_exception(env, &pending) == napi_ok && pending != nullptr) {
+      return pending;
+    }
+    return create_js_error(env, "a JavaScript exception is pending");
+  } catch (const type_error& e) {
+    return create_js_error(env, e.what(), true);
+  } catch (const std::exception& e) {
+    return create_js_error(env, e.what(), false);
+  } catch (...) {
+    return create_js_error(env, "unknown C++ exception", false);
+  }
+}
+
+struct empty_async_result {};
+
+template <typename R>
+struct async_work_state {
+  napi_async_work work = nullptr;
+  napi_deferred deferred = nullptr;
+  std::unique_ptr<async_callable_base<R>> task;
+  std::conditional_t<std::is_void_v<R>, empty_async_result, std::optional<R>> result{};
+  std::exception_ptr error;
+};
+
+}  // namespace detail
+
+/**
+ * Represents work scheduled on the Node-API thread pool whose result resolves
+ * a JavaScript `Promise<R>`. Create one with `anybind::async(...)` and return
+ * it from a bound function or method.
+ *
+ * The callable runs off the JS thread, so it must own everything it accesses
+ * and must not touch `napi_env` or JS handles. Results and C++ exceptions are
+ * marshaled back on the JS thread once the work completes.
+ */
+template <typename R>
+class async_task {
+  static_assert(std::is_void_v<R> ||
+                    (!std::is_reference_v<R> && !std::is_const_v<R> && !std::is_volatile_v<R>),
+                "anybind::async_task<R>: R must be void or an unqualified value type");
+  static_assert(std::is_void_v<R> || !std::is_pointer_v<R>,
+                "anybind::async_task<R>: return a value, std::unique_ptr<T>, or "
+                "std::shared_ptr<T> instead of a raw pointer");
+  static_assert(std::is_void_v<R> || !std::is_base_of_v<value, R>,
+                "anybind::async_task<R>: worker tasks run off the JS thread and cannot return "
+                "JS handles");
+
+ public:
+  async_task() noexcept = default;
+  async_task(const async_task&) = delete;
+  async_task& operator=(const async_task&) = delete;
+  async_task(async_task&&) noexcept = default;
+  async_task& operator=(async_task&&) noexcept = default;
+
+  explicit operator bool() const noexcept { return task_ != nullptr; }
+
+ private:
+  template <typename T, typename SFINAE>
+  friend struct detail::type_caster;
+
+  template <typename T, typename Fn>
+  friend async_task<T> detail::make_async_task(std::string name, Fn&& fn);
+
+  async_task(std::unique_ptr<detail::async_callable_base<R>> task, std::string name) noexcept
+      : task_(std::move(task)), name_(std::move(name)) {}
+
+  std::unique_ptr<detail::async_callable_base<R>> task_;
+  std::string name_;
+};
+
+namespace detail {
+template <typename R, typename Fn>
+anybind::async_task<R> make_async_task(std::string name, Fn&& fn) {
+  using Callable = std::decay_t<Fn>;
+  return anybind::async_task<R>(
+      std::make_unique<async_callable_impl<R, Callable>>(std::forward<Fn>(fn)), std::move(name));
+}
+
+template <typename R>
+struct type_caster<anybind::async_task<R>> {
+  using ts = anybind::ts::promise<ts_of<R>>;
+
+  static anybind::async_task<R> from_js(napi_env, napi_value) {
+    static_assert(always_false_v<R>,
+                  "anybind::async_task<R> can only be returned to JavaScript as a Promise");
+  }
+
+  static napi_value to_js(napi_env env, anybind::async_task<R>&& value) {
+    if (!value) throw std::runtime_error("anybind: cannot return an empty async_task");
+
+    napi_deferred deferred = nullptr;
+    napi_value promise = nullptr;
+    check(env, napi_create_promise(env, &deferred, &promise));
+
+    auto state = std::make_unique<async_work_state<R>>();
+    state->deferred = deferred;
+    state->task = std::move(value.task_);
+
+    napi_value resource_name = nullptr;
+    const char* label = value.name_.empty() ? "anybind::async" : value.name_.c_str();
+    check(env, napi_create_string_utf8(env, label, NAPI_AUTO_LENGTH, &resource_name));
+
+    check(env, napi_create_async_work(env, nullptr, resource_name, &execute, &complete, state.get(),
+                                      &state->work));
+    const napi_status status = napi_queue_async_work(env, state->work);
+    if (status != napi_ok) {
+      napi_delete_async_work(env, state->work);
+      state->work = nullptr;
+      check(env, status);
+    }
+    state.release();
+    return promise;
+  }
+
+ private:
+  static void execute(napi_env, void* data) noexcept {
+    auto* state = static_cast<async_work_state<R>*>(data);
+    try {
+      if constexpr (std::is_void_v<R>) {
+        state->task->invoke();
+      } else {
+        state->result.emplace(state->task->invoke());
+      }
+    } catch (...) {
+      state->error = std::current_exception();
+    }
+    state->task.reset();
+  }
+
+  static void complete(napi_env env, napi_status status, void* data) noexcept {
+    std::unique_ptr<async_work_state<R>> state(static_cast<async_work_state<R>*>(data));
+    if (state->work != nullptr) {
+      napi_delete_async_work(env, state->work);
+      state->work = nullptr;
+    }
+    if (status != napi_ok) {
+      const char* message = status == napi_cancelled ? "anybind: async work was cancelled"
+                                                     : "anybind: async work failed";
+      if (napi_value err = create_js_error(env, message)) {
+        napi_reject_deferred(env, state->deferred, err);
+      }
+      return;
+    }
+    if (state->error) {
+      if (napi_value err = exception_to_js_error(env, state->error)) {
+        napi_reject_deferred(env, state->deferred, err);
+      }
+      return;
+    }
+    try {
+      napi_value js_result = nullptr;
+      if constexpr (std::is_void_v<R>) {
+        check(env, napi_get_undefined(env, &js_result));
+      } else {
+        js_result = type_caster<R>::to_js(env, std::move(*state->result));
+      }
+      napi_resolve_deferred(env, state->deferred, js_result);
+    } catch (...) {
+      if (napi_value err = exception_to_js_error(env, std::current_exception())) {
+        napi_reject_deferred(env, state->deferred, err);
+      }
+    }
+  }
+};
+}  // namespace detail
+
+/**
+ * Schedules `fn` on the Node-API thread pool with an async resource name and
+ * returns an `async_task<R>` that resolves a JavaScript `Promise<R>`.
+ */
+template <typename Fn>
+auto async(std::string_view name, Fn&& fn) {
+  using Callable = std::decay_t<Fn>;
+  static_assert(std::is_invocable_v<Callable&>,
+                "anybind::async: callable must be invocable with no arguments");
+  using R = std::invoke_result_t<Callable&>;
+  return detail::make_async_task<R>(std::string(name), std::forward<Fn>(fn));
+}
+
+/**
+ * Schedules `fn` on the Node-API thread pool and returns an `async_task<R>`
+ * that resolves a JavaScript `Promise<R>`.
+ */
+template <typename Fn>
+auto async(Fn&& fn) {
+  return async(std::string_view{}, std::forward<Fn>(fn));
+}
+
 /** Handle to the module being initialized inside ANYBIND_MODULE. */
 class module_ {
  public:
@@ -4811,6 +5061,7 @@ class module_ {
     // Keep the built-in Record<K, V> available for dictionary signatures.
     constexpr std::string_view restricted[] = {"Record",
                                                "Date",
+                                               "Promise",
                                                "Int8Array",
                                                "Uint8Array",
                                                "Uint8ClampedArray",

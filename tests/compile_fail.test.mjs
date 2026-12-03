@@ -39,6 +39,12 @@ const cases = [
     "an instance callable without the instance parameter",
     /must take the instance as its first parameter/,
   ],
+  [13, "returning a JS handle from anybind::async", /cannot return JS handles/],
+  [
+    14,
+    "taking anybind::async_task as a parameter",
+    /can only be returned to JavaScript as a Promise/,
+  ],
 ];
 
 function build(id) {
