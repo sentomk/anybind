@@ -101,6 +101,22 @@ ANYBIND_MODULE(test_tsfn, m) {
       },
       "fn"_a);
 
+  // A JS exception reaches C++ as anybind::js_error with its name, message and stack.
+  m.def(
+      "describeThrow",
+      [](anybind::threadsafe_function<void()> fn) {
+        return anybind::async([fn = std::move(fn)] {
+          try {
+            fn.call_async().get();
+          } catch (const anybind::js_error& e) {
+            return std::vector<std::string>{e.name(), e.message(),
+                                            e.stack().empty() ? "" : "stack"};
+          }
+          return std::vector<std::string>{};
+        });
+      },
+      "fn"_a);
+
   // Blocking calls on the JS thread must not wait for a full bounded queue: only the JS
   // thread drains it, so they fail instead of deadlocking.
   m.def(

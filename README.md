@@ -329,9 +329,10 @@ Nothing is copied, so they come with rules that the compiler cannot check:
   it holds a view, the callback can change the data, or transfer or detach the
   `ArrayBuffer` (`postMessage`, `ArrayBuffer.prototype.transfer`), which leaves the view
   dangling. A typed array backed by a `SharedArrayBuffer` can change at any time.
-- **Element types are exact.** `typed_array<T>` takes the fixed-width types listed in
-  the table above: write `int64_t`, not `long` or `size_t`, which are a different type
-  on some platforms.
+- **Integer element types match by size and signedness.** `typed_array<long>` and
+  `typed_array<size_t>` take whichever typed array has the same width on the platform,
+  so the TypeScript type can differ between 32-bit and 64-bit builds. Fixed-width types
+  such as `int64_t` give the same declaration everywhere.
 
 ## Async work and threads
 
@@ -380,6 +381,10 @@ m.def("watch", [](std::string path, anybind::threadsafe_function<void(std::strin
   thread empties the queue, so there calls fail instead of waiting forever.
 - Arguments and results cross threads by value: views and JS handles are rejected at
   compile time.
+- **Errors from the callback** reach C++ as `anybind::js_error`, with the original
+  `name()`, `message()` and `stack()`. Thrown back to JavaScript, or rejecting an
+  `anybind::async` Promise, it becomes the same kind of error (`TypeError` stays a
+  `TypeError`) with the original stack.
 - **The process stays alive** while any copy is held. Destroy the copies or call
   `release()` when done, or call `unref()` on the JS thread to let the process exit
   anyway.

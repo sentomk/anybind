@@ -78,6 +78,34 @@ class type_error : public std::exception {
 };
 
 /**
+ * An exception thrown by a JavaScript callback, carried as C++ data so it can cross
+ * threads. A `threadsafe_function` raises it when its callback throws.
+ *
+ * When it reaches JavaScript again (thrown from bound code, or rejecting the
+ * `Promise` of `anybind::async`), it becomes an error of the same kind:
+ * `TypeError` and `RangeError` keep their class, other errors keep their `name`,
+ * and the original `stack` is kept. Other properties of the original are not.
+ */
+class js_error : public std::exception {
+ public:
+  js_error(std::string name, std::string message, std::string stack = {})
+      : name_(std::move(name)), message_(std::move(message)), stack_(std::move(stack)) {}
+
+  const char* what() const noexcept override { return message_.c_str(); }
+  /** The error's `name`, such as `"TypeError"`; empty if a non-error value was thrown. */
+  const std::string& name() const noexcept { return name_; }
+  /** The error's `message`, or the thrown value as a string. */
+  const std::string& message() const noexcept { return message_; }
+  /** The error's `stack`, or empty if it had none. */
+  const std::string& stack() const noexcept { return stack_; }
+
+ private:
+  std::string name_;
+  std::string message_;
+  std::string stack_;
+};
+
+/**
  * Documentation for a binding, emitted as a JSDoc comment in the generated `.d.ts`.
  * Pass it directly after the bound callable (`m.def("f", f, anybind::doc("..."))`),
  * constructor signature, property accessors, or class name.
@@ -382,31 +410,84 @@ class basic_array_buffer {
 using array_buffer = basic_array_buffer<uint8_t>;
 using const_array_buffer = basic_array_buffer<const uint8_t>;
 namespace detail {
+/*
+ * Element traits for `typed_array<T>`. Integers map by size and signedness, so
+ * `long`, `long long` and `size_t` work wherever they match a typed array,
+ * whichever of them `int64_t` and `uint64_t` alias on a platform. Character
+ * types and `bool` are excluded: they are text or flags, not numbers.
+ */
 template <typename T>
+inline constexpr bool typed_array_integer_v =
+    std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, char> &&
+    !std::is_same_v<T, wchar_t> && !std::is_same_v<T, char16_t> && !std::is_same_v<T, char32_t>
+#if defined(__cpp_char8_t)
+    && !std::is_same_v<T, char8_t>
+#endif
+    ;
+
+template <napi_typedarray_type Kind, typename Ts>
+struct typed_array_kind {
+  static constexpr bool supported = true;
+  static constexpr napi_typedarray_type napi_type = Kind;
+  using ts = Ts;
+};
+
+template <size_t Size, bool Signed>
+struct typed_array_int {
+  static constexpr bool supported = false;
+};
+template <>
+struct typed_array_int<1, true> : typed_array_kind<napi_int8_array, anybind::ts::int8_array> {
+  static constexpr const char* ts_name = "Int8Array";
+};
+template <>
+struct typed_array_int<1, false> : typed_array_kind<napi_uint8_array, anybind::ts::uint8_array> {
+  static constexpr const char* ts_name = "Uint8Array";
+};
+template <>
+struct typed_array_int<2, true> : typed_array_kind<napi_int16_array, anybind::ts::int16_array> {
+  static constexpr const char* ts_name = "Int16Array";
+};
+template <>
+struct typed_array_int<2, false> : typed_array_kind<napi_uint16_array, anybind::ts::uint16_array> {
+  static constexpr const char* ts_name = "Uint16Array";
+};
+template <>
+struct typed_array_int<4, true> : typed_array_kind<napi_int32_array, anybind::ts::int32_array> {
+  static constexpr const char* ts_name = "Int32Array";
+};
+template <>
+struct typed_array_int<4, false> : typed_array_kind<napi_uint32_array, anybind::ts::uint32_array> {
+  static constexpr const char* ts_name = "Uint32Array";
+};
+template <>
+struct typed_array_int<8, true>
+    : typed_array_kind<napi_bigint64_array, anybind::ts::bigint64_array> {
+  static constexpr const char* ts_name = "BigInt64Array";
+};
+template <>
+struct typed_array_int<8, false>
+    : typed_array_kind<napi_biguint64_array, anybind::ts::biguint64_array> {
+  static constexpr const char* ts_name = "BigUint64Array";
+};
+
+template <typename T, typename = void>
 struct typed_array_traits {
   static constexpr bool supported = false;
 };
-
-#define ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(cpp_type, napi_kind, ts_node, name_str) \
-  template <>                                                                     \
-  struct typed_array_traits<cpp_type> {                                           \
-    static constexpr bool supported = true;                                       \
-    static constexpr napi_typedarray_type napi_type = napi_kind;                  \
-    using ts = anybind::ts::ts_node;                                              \
-    static constexpr const char* ts_name = name_str;                              \
-  }
-ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(int8_t, napi_int8_array, int8_array, "Int8Array");
-ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(uint8_t, napi_uint8_array, uint8_array, "Uint8Array");
-ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(int16_t, napi_int16_array, int16_array, "Int16Array");
-ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(uint16_t, napi_uint16_array, uint16_array, "Uint16Array");
-ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(int32_t, napi_int32_array, int32_array, "Int32Array");
-ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(uint32_t, napi_uint32_array, uint32_array, "Uint32Array");
-ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(float, napi_float32_array, float32_array, "Float32Array");
-ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(double, napi_float64_array, float64_array, "Float64Array");
-ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(int64_t, napi_bigint64_array, bigint64_array, "BigInt64Array");
-ANYBIND_DETAIL_TYPED_ARRAY_TRAITS(uint64_t, napi_biguint64_array, biguint64_array,
-                                  "BigUint64Array");
-#undef ANYBIND_DETAIL_TYPED_ARRAY_TRAITS
+template <typename T>
+struct typed_array_traits<T, std::enable_if_t<typed_array_integer_v<T>>>
+    : typed_array_int<sizeof(T), std::is_signed_v<T>> {};
+template <>
+struct typed_array_traits<float>
+    : typed_array_kind<napi_float32_array, anybind::ts::float32_array> {
+  static constexpr const char* ts_name = "Float32Array";
+};
+template <>
+struct typed_array_traits<double>
+    : typed_array_kind<napi_float64_array, anybind::ts::float64_array> {
+  static constexpr const char* ts_name = "Float64Array";
+};
 }  // namespace detail
 
 /**
@@ -424,8 +505,8 @@ class typed_array {
   static_assert(detail::typed_array_traits<std::remove_const_t<T>>::supported &&
                     !std::is_volatile_v<T>,
                 "anybind::typed_array<T>: T must be a supported TypedArray element type "
-                "(int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, float, double, "
-                "int64_t or uint64_t, optionally const)");
+                "(an 8, 16, 32 or 64-bit integer, float or double, optionally const; not "
+                "bool or a character type)");
 
  public:
   using element_type = T;
@@ -2989,6 +3070,36 @@ size_t compute_min_args([[maybe_unused]] const SlotsTuple& slots, std::index_seq
 
 /* === Calling C++ from JS === */
 
+/* Recreates a `js_error` as a JavaScript error of the same kind, or returns null. */
+inline napi_value make_js_error(napi_env env, const js_error& e) noexcept {
+  napi_value msg = nullptr;
+  napi_value err = nullptr;
+  if (napi_create_string_utf8(env, e.message().c_str(), e.message().size(), &msg) != napi_ok) {
+    return nullptr;
+  }
+  napi_status status;
+  if (e.name() == "TypeError") {
+    status = napi_create_type_error(env, nullptr, msg, &err);
+  } else if (e.name() == "RangeError") {
+    status = napi_create_range_error(env, nullptr, msg, &err);
+  } else {
+    status = napi_create_error(env, nullptr, msg, &err);
+  }
+  if (status != napi_ok) return nullptr;
+  auto set = [&](const char* key, const std::string& text) {
+    napi_value str = nullptr;
+    if (napi_create_string_utf8(env, text.c_str(), text.size(), &str) == napi_ok) {
+      napi_set_named_property(env, err, key, str);
+    }
+  };
+  if (!e.name().empty() && e.name() != "Error" && e.name() != "TypeError" &&
+      e.name() != "RangeError") {
+    set("name", e.name());
+  }
+  if (!e.stack().empty()) set("stack", e.stack());
+  return err;
+}
+
 /* Runs `fn` and translates any C++ exception into a pending JS exception. */
 template <typename Fn>
 napi_value guard(napi_env env, Fn&& fn) noexcept {
@@ -2996,6 +3107,12 @@ napi_value guard(napi_env env, Fn&& fn) noexcept {
     return fn();
   } catch (const error_already_set&) {
     // A JS exception is already pending; let it propagate.
+  } catch (const js_error& e) {
+    if (napi_value err = make_js_error(env, e)) {
+      napi_throw(env, err);
+    } else {
+      napi_throw_error(env, nullptr, e.what());
+    }
   } catch (const type_error& e) {
     napi_throw_type_error(env, nullptr, e.what());
   } catch (const std::exception& e) {
@@ -4666,6 +4783,9 @@ inline napi_value exception_to_js_error(napi_env env, std::exception_ptr ep) noe
       return pending;
     }
     return create_js_error(env, "a JavaScript exception is pending");
+  } catch (const js_error& e) {
+    if (napi_value err = make_js_error(env, e)) return err;
+    return create_js_error(env, e.what());
   } catch (const type_error& e) {
     return create_js_error(env, e.what(), true);
   } catch (const std::exception& e) {
@@ -4871,32 +4991,81 @@ struct tsfn_safe_type {
       !contains_view_v<U> && !is_binary_view<U>::value && !std::is_base_of_v<anybind::value, U>;
 };
 
-inline std::string pending_js_exception_message(napi_env env) noexcept {
+/* Reads `value` as a string: a string property of an object, or the value coerced. */
+inline bool read_js_text(napi_env env, napi_value value, std::string& out) noexcept {
+  try {
+    size_t len = 0;
+    if (napi_get_value_string_utf8(env, value, nullptr, 0, &len) != napi_ok) return false;
+    std::string text(len, '\0');
+    if (napi_get_value_string_utf8(env, value, text.data(), len + 1, &len) != napi_ok) {
+      return false;
+    }
+    text.resize(len);
+    out = std::move(text);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+inline void read_js_string_property(napi_env env, napi_value obj, const char* key,
+                                    std::string& out) noexcept {
+  napi_value prop = nullptr;
+  napi_valuetype type = napi_undefined;
+  if (napi_get_named_property(env, obj, key, &prop) != napi_ok ||
+      napi_typeof(env, prop, &type) != napi_ok || type != napi_string) {
+    // A getter may have thrown; drop that exception rather than the one being captured.
+    napi_value ignored = nullptr;
+    napi_get_and_clear_last_exception(env, &ignored);
+    return;
+  }
+  read_js_text(env, prop, out);
+}
+
+/*
+ * Takes the pending JS exception as a `js_error`, keeping its name, message and
+ * stack so the error can cross threads and be recreated on the JS thread.
+ */
+inline js_error capture_js_error(napi_env env) noexcept {
+  std::string name;
+  std::string message = "JavaScript callback failed";
+  std::string stack;
   try {
     bool pending = false;
-    if (napi_is_exception_pending(env, &pending) != napi_ok || !pending) {
-      return "JavaScript callback failed";
-    }
     napi_value exc = nullptr;
-    if (napi_get_and_clear_last_exception(env, &exc) != napi_ok || exc == nullptr) {
-      return "JavaScript callback failed";
+    if (napi_is_exception_pending(env, &pending) != napi_ok || !pending ||
+        napi_get_and_clear_last_exception(env, &exc) != napi_ok || exc == nullptr) {
+      return js_error(std::move(name), std::move(message));
     }
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, exc, &type) == napi_ok && (type == napi_object || type == napi_function)) {
+      read_js_string_property(env, exc, "name", name);
+      read_js_string_property(env, exc, "stack", stack);
+      std::string text;
+      napi_value prop = nullptr;
+      napi_valuetype prop_type = napi_undefined;
+      if (napi_get_named_property(env, exc, "message", &prop) == napi_ok &&
+          napi_typeof(env, prop, &prop_type) == napi_ok && prop_type == napi_string &&
+          read_js_text(env, prop, text)) {
+        message = std::move(text);
+        return js_error(std::move(name), std::move(message), std::move(stack));
+      }
+      napi_value ignored = nullptr;
+      napi_get_and_clear_last_exception(env, &ignored);
+    }
+    // Not an error object: use the thrown value as text, as `String(value)` would.
     napi_value str = nullptr;
-    if (napi_coerce_to_string(env, exc, &str) != napi_ok || str == nullptr) {
-      return "JavaScript callback threw an exception";
+    std::string text;
+    if (napi_coerce_to_string(env, exc, &str) == napi_ok && read_js_text(env, str, text)) {
+      message = std::move(text);
+    } else {
+      napi_value ignored = nullptr;
+      napi_get_and_clear_last_exception(env, &ignored);
+      message = "JavaScript callback threw an exception";
     }
-    size_t len = 0;
-    if (napi_get_value_string_utf8(env, str, nullptr, 0, &len) != napi_ok) {
-      return "JavaScript callback threw an exception";
-    }
-    std::string out(len, '\0');
-    if (napi_get_value_string_utf8(env, str, out.data(), len + 1, &len) != napi_ok) {
-      return "JavaScript callback threw an exception";
-    }
-    out.resize(len);
-    return out;
+    return js_error(std::move(name), std::move(message), std::move(stack));
   } catch (...) {
-    return "JavaScript callback threw an exception";
+    return js_error(std::string(), "JavaScript callback threw an exception");
   }
 }
 
@@ -4993,8 +5162,7 @@ void tsfn_call_js(napi_env env, napi_value js_callback, void*, void* data) noexc
 
     if (status != napi_ok) {
       if (payload->promise) {
-        payload->promise->set_exception(
-            std::make_exception_ptr(std::runtime_error(pending_js_exception_message(env))));
+        payload->promise->set_exception(std::make_exception_ptr(capture_js_error(env)));
       }
       // For fire-and-forget calls, leave any pending JS exception for Node-API to report.
       return;
@@ -5013,8 +5181,7 @@ void tsfn_call_js(napi_env env, napi_value js_callback, void*, void* data) noexc
     }
   } catch (const error_already_set&) {
     if (payload->promise) {
-      payload->promise->set_exception(
-          std::make_exception_ptr(std::runtime_error(pending_js_exception_message(env))));
+      payload->promise->set_exception(std::make_exception_ptr(capture_js_error(env)));
     }
   } catch (const type_error& e) {
     if (payload->promise) {
@@ -5088,7 +5255,8 @@ class threadsafe_function<R(Args...)> {
 
   /**
    * Queues a call on the JS thread and returns a `std::future<R>` settled with
-   * the JS callback's return value (or any JS/conversion error). Safe to call
+   * the JS callback's return value. If the callback throws, the future holds an
+   * `anybind::js_error`; a result that fails to convert gives a `type_error`. Safe to call
    * from any thread. Blocks while a bounded queue is full, except on the JS
    * thread, where waiting would deadlock: there the future fails instead.
    */
@@ -5133,8 +5301,8 @@ class threadsafe_function<R(Args...)> {
 
   /**
    * Calls the JS callback from a background thread and blocks until it returns.
-   * Throws if called from the JS thread itself (which would deadlock) or if the
-   * JS callback throws or the environment closes.
+   * Throws if called from the JS thread itself (which would deadlock), if the
+   * environment closes, or with an `anybind::js_error` if the JS callback throws.
    */
   template <typename Ret = R, std::enable_if_t<!std::is_void_v<Ret>, int> = 0>
   Ret call(Args... args) const {

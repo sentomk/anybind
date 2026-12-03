@@ -112,6 +112,24 @@ ANYBIND_MODULE(test_binary, m) {
         return anybind::bigint<int64_t>(sum);
       },
       "values"_a);
+  // Integer element types map by size and signedness, not by the exact fixed-width alias.
+  m.def(
+      "sumLongLong",
+      [](anybind::typed_array<const long long> values) {
+        long long sum = 0;
+        for (long long v : values) sum += v;
+        return anybind::bigint<long long>(sum);
+      },
+      "values"_a);
+  m.def(
+      "countSizes", [](anybind::typed_array<const size_t> values) { return values.size(); },
+      "values"_a);
+  m.def(
+      "negateShorts",
+      [](anybind::typed_array<short> values) {
+        for (short& v : values) v = static_cast<short>(-v);
+      },
+      "values"_a);
   m.def("makeFloat64", [] {
     static constexpr std::array<double, 3> kValues = {1.5, -2.25, 4.0};
     return anybind::typed_array<const double>(kValues.data(), kValues.size());

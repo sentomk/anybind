@@ -55,6 +55,7 @@ const cases = [
     "returning threadsafe_function to JavaScript",
     /can only be converted from a JS function/,
   ],
+  [17, "a typed_array of bool", /must be a supported TypedArray element type/],
 ];
 
 function build(id) {

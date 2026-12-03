@@ -8,7 +8,8 @@
  * callable bound as an instance method without taking the instance first. Cases
  * 13 and 14: returning a JS handle from `anybind::async` and taking an
  * `anybind::async_task` as a parameter. Cases 15 and 16: passing a non-owning
- * view through `anybind::threadsafe_function` and returning one to JS.
+ * view through `anybind::threadsafe_function` and returning one to JS. Case 17:
+ * a `typed_array` of `bool`, which no typed array holds.
  * Case 0 is the control: the same bindings with owning std::string compile.
  * Built on demand by tests/compile_fail.test.mjs (targets are EXCLUDE_FROM_ALL).
  */
@@ -90,7 +91,9 @@ ANYBIND_MODULE(compile_fail, m) {
   m.def("f", [](anybind::threadsafe_function<void(anybind::bytes_view)>) {});
 #elif ANYBIND_CF_CASE == 16
   m.def("f", [] { return anybind::threadsafe_function<void(int)>{}; });
+#elif ANYBIND_CF_CASE == 17
+  m.def("f", [](anybind::typed_array<bool> v) { return v.size(); });
 #else
-#error "ANYBIND_CF_CASE must be 0..16"
+#error "ANYBIND_CF_CASE must be 0..17"
 #endif
 }

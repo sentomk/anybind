@@ -2221,6 +2221,24 @@ export function registerTests(test) {
     assert.equal(b.sumTyped(new Int32Array([10, -3, 5])), 12);
     assert.equal(b.sumTyped(new Float32Array([1.5, 2.5])), 4);
     assert.equal(b.sumBigInt64(new BigInt64Array([1n, 2n, -10n])), -7n);
+
+    // long long, size_t and short map to typed arrays by size and signedness.
+    assert.equal(b.sumLongLong(new BigInt64Array([5n, -2n])), 3n);
+    assert.equal(b.countSizes(new BigUint64Array([1n, 2n, 3n])), 3);
+    assert.throws(() => b.countSizes(new BigInt64Array([1n])), TypeError);
+    const shorts = new Int16Array([1, -2, 3]);
+    b.negateShorts(shorts);
+    assert.deepEqual([...shorts], [-1, 2, -3]);
+    assert.ok(
+      b.__anybind_dts__.includes(
+        "export function sumLongLong(values: BigInt64Array): bigint;\n",
+      ),
+    );
+    assert.ok(
+      b.__anybind_dts__.includes(
+        "export function negateShorts(values: Int16Array): void;\n",
+      ),
+    );
     assert.equal(b.valueAsFloat32Sum(new Float32Array([0.5, 1.5])), 2);
 
     const f64 = b.makeFloat64();
@@ -2408,6 +2426,43 @@ export function registerTests(test) {
           return x;
         }),
       { name: "Error", message: /js boom/ },
+    );
+
+    // Rejections keep the callback's error kind, name and stack across threads.
+    await assert.rejects(
+      t.mapFromWorker([1], () => {
+        throw new RangeError("too far");
+      }),
+      { name: "RangeError", message: "too far" },
+    );
+    const aborted = await t
+      .mapFromWorker([1], function abortingTransform() {
+        const err = new Error("stopped");
+        err.name = "AbortError";
+        throw err;
+      })
+      .catch((e) => e);
+    assert.ok(aborted instanceof Error);
+    assert.equal(aborted.name, "AbortError");
+    assert.equal(aborted.message, "stopped");
+    assert.match(aborted.stack, /abortingTransform/);
+    await assert.rejects(
+      t.mapFromWorker([1], () => {
+        throw "plain text";
+      }),
+      { name: "Error", message: "plain text" },
+    );
+    assert.deepEqual(
+      await t.describeThrow(() => {
+        throw new TypeError("bad input");
+      }),
+      ["TypeError", "bad input", "stack"],
+    );
+    assert.deepEqual(
+      await t.describeThrow(() => {
+        throw 42;
+      }),
+      ["", "42", ""],
     );
     await assert.rejects(() => t.mapFromWorker([1], () => "not-a-number"), {
       name: "TypeError",
