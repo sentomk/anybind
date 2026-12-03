@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <exception>
 #include <functional>
@@ -4907,9 +4908,17 @@ inline std::string pending_js_exception_message(napi_env env) noexcept {
  * while holding `mutex`, unlocks before calling `napi_call_threadsafe_function`
  * (so blocking calls never deadlock against `abort()` or `release()`), and
  * releases its temporary count afterwards.
+ *
+ * Node-API frees the handle once its finalizer returns, even while other threads
+ * still hold counts (after an abort or when the environment shuts down). Calls
+ * made outside the lock are therefore counted in `in_flight`, and `finalize`
+ * waits for them to finish. By then Node-API is closing the handle, so any
+ * blocked call returns `napi_closing` and the wait ends.
  */
 struct tsfn_state {
   mutable std::recursive_mutex mutex;
+  std::condition_variable_any idle;
+  size_t in_flight = 0;
   napi_threadsafe_function tsfn = nullptr;
   napi_env env = nullptr;
   std::thread::id js_thread;
@@ -4928,9 +4937,11 @@ struct tsfn_state {
   static void finalize(napi_env, void* data, void*) noexcept {
     std::unique_ptr<std::weak_ptr<tsfn_state>> weak(static_cast<std::weak_ptr<tsfn_state>*>(data));
     if (auto state = weak->lock()) {
-      std::lock_guard<std::recursive_mutex> lock(state->mutex);
+      std::unique_lock<std::recursive_mutex> lock(state->mutex);
       state->tsfn = nullptr;
       state->closed = true;
+      // The handle is freed when this returns: wait for calls still using it.
+      state->idle.wait(lock, [&] { return state->in_flight == 0; });
     }
   }
 
@@ -5205,12 +5216,17 @@ class threadsafe_function<R(Args...)> {
         return false;
       }
       handle = state_->tsfn;
+      ++state_->in_flight;
     }
     const napi_status status = napi_call_threadsafe_function(handle, payload.get(), mode);
     if (status == napi_ok) {
       payload.release();
     }
     napi_release_threadsafe_function(handle, napi_tsfn_release);
+    {
+      std::lock_guard<std::recursive_mutex> lock(state_->mutex);
+      if (--state_->in_flight == 0) state_->idle.notify_all();
+    }
     return status == napi_ok;
   }
 

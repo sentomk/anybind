@@ -2480,6 +2480,16 @@ export function registerTests(test) {
       });
     });
 
+    // Terminating a Worker while native threads are calling into its callbacks must not
+    // touch the freed handles: the calls fail and the threads wind down.
+    for (let i = 0; i < 50; i++) {
+      const worker = new Worker(new URL("./worker_tsfn.mjs", import.meta.url), {
+        workerData: { tsfnPath, emitParallel: true },
+      });
+      await new Promise((resolve) => worker.once("message", resolve));
+      await worker.terminate();
+    }
+
     // TypeScript declarations reflect parameter and return types accurately.
     assert.ok(
       t.__anybind_dts__.includes(
