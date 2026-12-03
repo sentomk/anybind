@@ -137,7 +137,7 @@ with this?_ It ships only once every release criterion below is met.
    - [x] Run work on a thread pool and return a `Promise`
    - [x] Thread-safe callbacks
 5. **Polish**
-   - [ ] Clear, consistent error messages
+   - [x] Clear, consistent error messages
 
 ### Release criteria
 

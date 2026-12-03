@@ -651,11 +651,31 @@ inline void check(napi_env env, napi_status status) {
   throw std::runtime_error(message);
 }
 
+/*
+ * Describes a JS value for the "got ..." part of an error message, without
+ * running JS code: numbers, bigints, booleans, `undefined` and `null` by value,
+ * everything else by its type (`string`, `array`, `Date`, `Uint8Array`, or the
+ * name of a bound class). Defined after the type registry.
+ */
+inline std::string describe_value(napi_env env, napi_value value);
+
+/* The `expected <what>, got <value>` error for a JS value that does not convert. */
+inline type_error expected_error(napi_env env, napi_value value, std::string_view what) {
+  return type_error("expected " + std::string(what) + ", got " + describe_value(env, value));
+}
+
+/* A `T&` parameter or non-const method received an instance C++ returned as const. */
+inline constexpr const char* read_only_message =
+    "expected a mutable instance, got a read-only one (returned from C++ as const)";
+
+/* Formats a double exactly as JS `String(d)` does, for error messages. */
+inline std::string format_number(napi_env env, double d);
+
 inline void expect_type(napi_env env, napi_value value, napi_valuetype expected,
                         std::string_view ts_name) {
   napi_valuetype actual;
   check(env, napi_typeof(env, value, &actual));
-  if (actual != expected) throw type_error("expected " + std::string(ts_name));
+  if (actual != expected) throw expected_error(env, value, ts_name);
 }
 
 /* === Type casters: C++ <-> JS conversion plus TypeScript descriptors === */
@@ -698,7 +718,7 @@ struct instance_ref {
   operator const T&() const noexcept { return *ptr; }
 
   T& mutable_value() const {
-    if (read_only) throw type_error("anybind: expected a mutable instance");
+    if (read_only) throw type_error(read_only_message);
     return *const_cast<T*>(ptr);
   }
 };
@@ -746,14 +766,19 @@ struct type_caster<T, std::enable_if_t<std::is_arithmetic_v<T> && !std::is_same_
       const double hi = std::ldexp(1.0, digits);
       const double lo = std::is_signed_v<T> ? -hi : 0.0;
       if (!(d >= lo && d < hi) || std::trunc(d) != d) {
-        throw type_error("expected an integer in the range of the C++ parameter type");
+        throw expected_error(env, value,
+                             "an integer from " + std::to_string(+std::numeric_limits<T>::min()) +
+                                 " to " + std::to_string(+std::numeric_limits<T>::max()));
       }
     } else if constexpr (static_cast<long double>(std::numeric_limits<T>::max()) <
                          static_cast<long double>(std::numeric_limits<double>::max())) {
       // Narrowing a finite double outside T's range is undefined behavior.
       // Rounding within range is fine; inf and NaN convert as-is.
-      if (std::isfinite(d) && std::fabs(d) > static_cast<double>(std::numeric_limits<T>::max())) {
-        throw type_error("expected a number in the range of the C++ parameter type");
+      const double max = static_cast<double>(std::numeric_limits<T>::max());
+      if (std::isfinite(d) && std::fabs(d) > max) {
+        throw expected_error(
+            env, value,
+            "a number from " + format_number(env, -max) + " to " + format_number(env, max));
       }
     }
     return static_cast<T>(d);
@@ -785,14 +810,15 @@ T int64_from_js(napi_env env, napi_value value) {
       int64_t result = 0;
       check(env, napi_get_value_bigint_int64(env, value, &result, &lossless));
       if (!lossless) {
-        throw type_error("expected a 64-bit signed integer (bigint out of range)");
+        throw expected_error(env, value,
+                             "a bigint from -9223372036854775808n to 9223372036854775807n");
       }
       return static_cast<T>(result);
     } else {
       uint64_t result = 0;
       check(env, napi_get_value_bigint_uint64(env, value, &result, &lossless));
       if (!lossless) {
-        throw type_error("expected a 64-bit unsigned integer (bigint out of range)");
+        throw expected_error(env, value, "a bigint from 0n to 18446744073709551615n");
       }
       return static_cast<T>(result);
     }
@@ -804,11 +830,16 @@ T int64_from_js(napi_env env, napi_value value) {
     constexpr double max_safe = 9007199254740991.0;
     const double lo = std::is_signed_v<T> ? -max_safe : 0.0;
     if (!(d >= lo && d <= max_safe) || std::trunc(d) != d) {
-      throw type_error("expected a safe integer or bigint in the range of the C++ parameter type");
+      throw expected_error(env, value,
+                           std::is_signed_v<T>
+                               ? "an integer from -9007199254740991 to 9007199254740991 (pass a "
+                                 "bigint for larger values)"
+                               : "an integer from 0 to 9007199254740991 (pass a bigint for "
+                                 "larger values)");
     }
     return static_cast<T>(d);
   }
-  throw type_error("expected number or bigint");
+  throw expected_error(env, value, "number or bigint");
 }
 
 /*
@@ -1113,7 +1144,7 @@ inline binary_bytes_info extract_binary_bytes(napi_env env, napi_value value) {
     check(env, napi_get_arraybuffer_info(env, value, &data, &length));
     return {static_cast<uint8_t*>(data), length};
   }
-  throw type_error("expected a typed array, DataView or ArrayBuffer");
+  throw expected_error(env, value, "a typed array, DataView or ArrayBuffer");
 }
 
 inline napi_value create_uint8_array(napi_env env, const void* src, size_t size) {
@@ -1165,7 +1196,7 @@ struct type_caster<anybind::basic_array_buffer<Byte>> {
   static anybind::basic_array_buffer<Byte> from_js(napi_env env, napi_value value) {
     bool is = false;
     check(env, napi_is_arraybuffer(env, value, &is));
-    if (!is) throw type_error("expected ArrayBuffer");
+    if (!is) throw expected_error(env, value, "ArrayBuffer");
     check_not_detached(env, value);
     void* data = nullptr;
     size_t length = 0;
@@ -1193,13 +1224,13 @@ struct type_caster<anybind::typed_array<T>> {
   static anybind::typed_array<T> from_js(napi_env env, napi_value value) {
     bool is = false;
     check(env, napi_is_typedarray(env, value, &is));
-    if (!is) throw type_error(std::string("expected ") + traits::ts_name);
+    if (!is) throw expected_error(env, value, traits::ts_name);
     napi_typedarray_type type;
     size_t count = 0;
     void* data = nullptr;
     napi_value ab = nullptr;
     check(env, napi_get_typedarray_info(env, value, &type, &count, &data, &ab, nullptr));
-    if (type != traits::napi_type) throw type_error(std::string("expected ") + traits::ts_name);
+    if (type != traits::napi_type) throw expected_error(env, value, traits::ts_name);
     check_not_detached(env, ab);
     return anybind::typed_array<T>(static_cast<T*>(data), count);
   }
@@ -1220,13 +1251,40 @@ struct type_caster<anybind::typed_array<T>> {
 };
 #undef ANYBIND_DETAIL_TYPED_ARRAY_ELEMENT_ERROR
 
+/* The unit of a `std::chrono` period, for error messages. */
+template <typename Period>
+std::string period_name() {
+  if constexpr (std::is_same_v<Period, std::nano>) {
+    return "nanoseconds";
+  } else if constexpr (std::is_same_v<Period, std::micro>) {
+    return "microseconds";
+  } else if constexpr (std::is_same_v<Period, std::milli>) {
+    return "milliseconds";
+  } else if constexpr (std::is_same_v<Period, std::ratio<1>>) {
+    return "seconds";
+  } else if constexpr (std::is_same_v<Period, std::ratio<60>>) {
+    return "minutes";
+  } else if constexpr (std::is_same_v<Period, std::ratio<3600>>) {
+    return "hours";
+  } else if constexpr (std::is_same_v<Period, std::ratio<86400>>) {
+    return "days";
+  } else {
+    return "units of " + std::to_string(Period::num) + "/" + std::to_string(Period::den) +
+           " seconds";
+  }
+}
+
 /*
  * A JS number of milliseconds as a count of `Period` units. Integer counts must be exact up
  * to floating-point rounding and in range, so 1500 ms is not silently truncated to 1 second.
+ * Errors show `ms` as received; for a `Date` that is its time value.
  */
 template <typename Rep, typename Period>
-Rep chrono_count_from_ms(double ms) {
-  if (!std::isfinite(ms)) throw type_error("expected a finite number of milliseconds");
+Rep chrono_count_from_ms(napi_env env, double ms) {
+  auto fail = [&](const std::string& what) {
+    return type_error("expected " + what + ", got " + format_number(env, ms));
+  };
+  if (!std::isfinite(ms)) throw fail("a finite number of milliseconds");
   const double count = std::chrono::duration_cast<std::chrono::duration<double, Period>>(
                            std::chrono::duration<double, std::milli>(ms))
                            .count();
@@ -1242,8 +1300,14 @@ Rep chrono_count_from_ms(double ms) {
                                  : static_cast<double>(std::numeric_limits<Rep>::max()) + 1.0;
     const bool fits =
         std::is_signed_v<Rep> ? whole >= -limit && whole < limit : whole >= 0 && whole < limit;
-    if (!exact || !fits)
-      throw type_error("expected milliseconds that convert exactly to the C++ duration's units");
+    if (!exact) throw fail("milliseconds that are a whole number of " + period_name<Period>());
+    if (!fits) {
+      const double max_ms = std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(
+                                std::chrono::duration<double, Period>(limit))
+                                .count();
+      throw fail("milliseconds between " + format_number(env, std::is_signed_v<Rep> ? -max_ms : 0) +
+                 " and " + format_number(env, max_ms));
+    }
     return static_cast<Rep>(whole);
   }
 }
@@ -1261,7 +1325,7 @@ struct type_caster<std::chrono::duration<Rep, Period>> {
     expect_type(env, value, napi_number, "number");
     double ms = 0;
     check(env, napi_get_value_double(env, value, &ms));
-    return std::chrono::duration<Rep, Period>(chrono_count_from_ms<Rep, Period>(ms));
+    return std::chrono::duration<Rep, Period>(chrono_count_from_ms<Rep, Period>(env, ms));
   }
   static napi_value to_js(napi_env env, std::chrono::duration<Rep, Period> value) {
     napi_value result = nullptr;
@@ -1280,13 +1344,13 @@ struct type_caster<std::chrono::time_point<std::chrono::system_clock, Duration>>
   static time_point from_js(napi_env env, napi_value value) {
     bool is_date = false;
     check(env, napi_is_date(env, value, &is_date));
-    if (!is_date) throw type_error("expected Date");
+    if (!is_date) throw expected_error(env, value, "Date");
     double ms = 0;
     check(env, napi_get_date_value(env, value, &ms));
-    if (std::isnan(ms)) throw type_error("expected a valid Date");
+    if (std::isnan(ms)) throw expected_error(env, value, "a valid Date");
     using rep = typename Duration::rep;
     using period = typename Duration::period;
-    return time_point(Duration(chrono_count_from_ms<rep, period>(ms)));
+    return time_point(Duration(chrono_count_from_ms<rep, period>(env, ms)));
   }
   static napi_value to_js(napi_env env, time_point value) {
     const double ms = chrono_ms(value.time_since_epoch());
@@ -1342,7 +1406,7 @@ struct type_caster<std::vector<T>> {
     ANYBIND_DETAIL_NO_NESTED_VIEW(elem_t);
     bool is_arr = false;
     check(env, napi_is_array(env, value, &is_arr));
-    if (!is_arr) throw type_error("expected array");
+    if (!is_arr) throw expected_error(env, value, "array");
     uint32_t len = 0;
     check(env, napi_get_array_length(env, value, &len));
     std::vector<T> result;
@@ -1406,11 +1470,11 @@ struct type_caster<std::array<T, N>> {
     ANYBIND_DETAIL_NO_NESTED_VIEW(elem_t);
     bool is_arr = false;
     check(env, napi_is_array(env, value, &is_arr));
-    if (!is_arr) throw type_error("expected array");
+    if (!is_arr) throw expected_error(env, value, "array");
     uint32_t len = 0;
     check(env, napi_get_array_length(env, value, &len));
     if (len != N) {
-      throw type_error("expected array of length " + std::to_string(N) + ", got " +
+      throw type_error("expected array of length " + std::to_string(N) + ", got array of length " +
                        std::to_string(len));
     }
     std::array<T, N> result{};
@@ -2015,7 +2079,7 @@ inline void expect_plain_object(napi_env env, napi_value value) {
   expect_type(env, value, napi_object, "object");
   bool is_arr = false;
   check(env, napi_is_array(env, value, &is_arr));
-  if (is_arr) throw type_error("expected object");
+  if (is_arr) throw expected_error(env, value, "object");
 }
 
 /*
@@ -2100,7 +2164,15 @@ struct map_key<K, std::enable_if_t<integer_key_v<K>>> {
       if (ok && !negative && magnitude <= static_cast<uint64_t>(std::numeric_limits<K>::max()))
         return static_cast<K>(magnitude);
     }
-    throw type_error("expected an integer key in range of the C++ key type");
+    // The property name, already in the message, shows what was received.
+    const int64_t safe = static_cast<int64_t>(max_safe);
+    int64_t lo = 0;
+    if constexpr (std::is_signed_v<K>) {
+      lo = std::max(-safe, static_cast<int64_t>(std::numeric_limits<K>::min()));
+    }
+    const uint64_t hi = std::min(max_safe, static_cast<uint64_t>(std::numeric_limits<K>::max()));
+    throw type_error("expected an integer key from " + std::to_string(lo) + " to " +
+                     std::to_string(hi));
   }
 
   static napi_value to_js(napi_env env, K key) {
@@ -2241,7 +2313,7 @@ struct type_caster<std::variant<Ts...>> {
     std::optional<variant_t> out;
     (void)(try_alternative<I>(env, value, out) || ...);
     if (!out.has_value()) {
-      throw type_error("expected " + ts_format<ts>(ts_dir::in));
+      throw expected_error(env, value, ts_format<ts>(ts_dir::in));
     }
     return std::move(*out);
   }
@@ -2314,8 +2386,7 @@ struct instance_view {
 
   template <typename T>
   T* get() const {
-    if (!std::is_const_v<T> && owner->read_only)
-      throw type_error("anybind: expected a mutable instance");
+    if (!std::is_const_v<T> && owner->read_only) throw type_error(read_only_message);
     return static_cast<T*>(const_cast<void*>(pointer));
   }
 };
@@ -2633,6 +2704,16 @@ class type_registry {
 
   size_t size() const noexcept { return types_.size(); }
 
+  /* The bound class whose type tag `object` carries, if any. Only used for error messages. */
+  const type_info* tagged_type(napi_env env, napi_value object) const noexcept {
+    for (const auto& [id, info] : types_) {
+      bool matches = false;
+      if (napi_check_object_type_tag(env, object, &info->tag, &matches) == napi_ok && matches)
+        return info.get();
+    }
+    return nullptr;
+  }
+
   instance_cache instances;
 
   napi_value parent_key(napi_env env) {
@@ -2733,6 +2814,115 @@ class type_registry {
   std::vector<std::pair<const void*, std::unique_ptr<void, void (*)(void*)>>> user_data_;
 };
 
+inline std::string format_number(napi_env env, double d) {
+  napi_value number = nullptr;
+  napi_value text = nullptr;
+  if (napi_create_double(env, d, &number) == napi_ok &&
+      napi_coerce_to_string(env, number, &text) == napi_ok) {
+    char buf[32];
+    size_t len = 0;
+    if (napi_get_value_string_utf8(env, text, buf, sizeof buf, &len) == napi_ok) {
+      return std::string(buf, len);
+    }
+  }
+  return std::to_string(d);
+}
+
+inline const char* typedarray_name(napi_typedarray_type type) noexcept {
+  switch (type) {
+    case napi_int8_array:
+      return "Int8Array";
+    case napi_uint8_array:
+      return "Uint8Array";
+    case napi_uint8_clamped_array:
+      return "Uint8ClampedArray";
+    case napi_int16_array:
+      return "Int16Array";
+    case napi_uint16_array:
+      return "Uint16Array";
+    case napi_int32_array:
+      return "Int32Array";
+    case napi_uint32_array:
+      return "Uint32Array";
+    case napi_float32_array:
+      return "Float32Array";
+    case napi_float64_array:
+      return "Float64Array";
+    case napi_bigint64_array:
+      return "BigInt64Array";
+    case napi_biguint64_array:
+      return "BigUint64Array";
+    default:
+      return "TypedArray";
+  }
+}
+
+/* Names an object by what Node-API can tell without running JS code. */
+inline std::string describe_object(napi_env env, napi_value value) {
+  bool is = false;
+  if (napi_is_array(env, value, &is) == napi_ok && is) return "array";
+  if (napi_is_typedarray(env, value, &is) == napi_ok && is) {
+    napi_typedarray_type type = napi_uint8_array;
+    if (napi_get_typedarray_info(env, value, &type, nullptr, nullptr, nullptr, nullptr) ==
+        napi_ok) {
+      return typedarray_name(type);
+    }
+    return "TypedArray";
+  }
+  if (napi_is_dataview(env, value, &is) == napi_ok && is) return "DataView";
+  if (napi_is_arraybuffer(env, value, &is) == napi_ok && is) return "ArrayBuffer";
+  if (napi_is_date(env, value, &is) == napi_ok && is) return "Date";
+  if (napi_is_promise(env, value, &is) == napi_ok && is) return "Promise";
+  if (napi_is_error(env, value, &is) == napi_ok && is) return "Error";
+  if (const auto* registry = type_registry::try_get(env)) {
+    if (const auto* type = registry->tagged_type(env, value)) return type->name;
+  }
+  return "object";
+}
+
+inline std::string describe_value(napi_env env, napi_value value) {
+  napi_valuetype type = napi_undefined;
+  if (napi_typeof(env, value, &type) != napi_ok) return "an unknown value";
+  switch (type) {
+    case napi_undefined:
+      return "undefined";
+    case napi_null:
+      return "null";
+    case napi_boolean: {
+      bool b = false;
+      napi_get_value_bool(env, value, &b);
+      return b ? "true" : "false";
+    }
+    case napi_number: {
+      double d = 0;
+      napi_get_value_double(env, value, &d);
+      return format_number(env, d);
+    }
+    case napi_bigint: {
+      // Long bigints are named by type only; a 64-bit range error never needs the digits.
+      napi_value text = nullptr;
+      char buf[48];
+      size_t len = 0;
+      if (napi_coerce_to_string(env, value, &text) == napi_ok &&
+          napi_get_value_string_utf8(env, text, buf, sizeof buf, &len) == napi_ok &&
+          len + 1 < sizeof buf) {
+        return std::string(buf, len) + "n";
+      }
+      return "bigint";
+    }
+    case napi_string:
+      return "string";
+    case napi_symbol:
+      return "symbol";
+    case napi_function:
+      return "function";
+    case napi_external:
+      return "external";
+    default:
+      return describe_object(env, value);
+  }
+}
+
 template <typename E>
 struct type_caster<E, std::enable_if_t<std::is_enum_v<E>>> {
   using ts = anybind::ts::bound<E>;
@@ -2757,12 +2947,14 @@ struct type_caster<E, std::enable_if_t<std::is_enum_v<E>>> {
   }
 
   static E from_js(napi_env env, napi_value value) {
-    double number = type_caster<double>::from_js(env, value);
     const auto& info = info_for(env);
+    expect_type(env, value, napi_number, "a value of enum " + info.name);
+    double number = 0;
+    check(env, napi_get_value_double(env, value, &number));
     if (info.enum_flags) {
-      if (!fits(number)) throw type_error("expected an integer value of enum " + info.name);
+      if (!fits(number)) throw expected_error(env, value, "an integer value of enum " + info.name);
     } else if (!info.enum_values.count(number)) {
-      throw type_error("expected a registered value of enum " + info.name);
+      throw expected_error(env, value, "a registered value of enum " + info.name);
     }
     return static_cast<E>(static_cast<underlying>(number));
   }
@@ -3284,11 +3476,12 @@ inline instance_view unwrap_tagged(napi_env env, napi_value value, const void* c
     auto view = find_instance(env, value, *info);
     if (view.owner) return view;
   }
-  throw type_error(std::string(before) + info->name + std::string(after));
+  throw type_error(std::string(before) + info->name + std::string(after) + ", got " +
+                   describe_value(env, value));
 }
 
 inline instance_view unwrap_instance(napi_env env, napi_value self, const void* class_id) {
-  return unwrap_tagged(env, self, class_id, "anybind: expected an instance of ", " as this");
+  return unwrap_tagged(env, self, class_id, "expected this to be ", "");
 }
 
 inline void attach_instance(napi_env env, napi_value self, const type_info& type,
@@ -3461,7 +3654,10 @@ struct type_caster<std::shared_ptr<T>, std::enable_if_t<is_bound_class_v<std::re
     if (kind == napi_null) return {};
     const auto view = unwrap_tagged(env, value, type_id<U>(), "expected ", " or null");
     auto owner = view.owner->holder ? view.owner->holder->shared_owner() : nullptr;
-    if (!owner) throw type_error("anybind: expected a shared_ptr-held instance");
+    if (!owner) {
+      throw type_error("expected " + type_registry::get(env).find<U>()->name +
+                       " owned by std::shared_ptr, got one that is borrowed or uniquely owned");
+    }
     return std::shared_ptr<T>(owner, view.template get<T>());
   }
 
@@ -3570,12 +3766,19 @@ inline bool called_with_new(napi_env env, napi_callback_info info) {
   return type != napi_undefined;
 }
 
+inline void* callback_data(napi_env env, napi_callback_info info) {
+  size_t argc = 0;
+  void* data = nullptr;
+  check(env, napi_get_cb_info(env, info, &argc, nullptr, nullptr, &data));
+  return data;
+}
+
 /* Node-API passes the same callback data to both halves of an accessor. */
 template <typename Owner, typename Getter, typename Setter, typename Policy>
 struct property_accessors {
   Getter getter;
   Setter setter;
-  /* `Class.property`, prefixed to setter conversion errors. */
+  /* `Class.property`, prefixed to receiver and setter conversion errors. */
   std::string name;
 
   template <bool Write>
@@ -3588,14 +3791,18 @@ struct property_accessors {
       check(env, napi_get_cb_info(env, info, &argc, &value, &self, &data));
       auto& property = *static_cast<property_accessors*>(data);
       if constexpr (std::is_void_v<Owner>) {
-        if (called_with_new(env, info))
-          throw type_error("anybind: static accessor is not a constructor");
+        if (called_with_new(env, info)) throw type_error(property.name + " is not a constructor");
         return property.template call<Write>(env, nullptr, argc, value);
       } else {
         using This = std::conditional_t<!Write && bound_traits<Getter, Owner>::const_receiver,
                                         const Owner, Owner>;
-        auto& instance = *unwrap_instance(env, self, type_id<Owner>()).template get<This>();
-        return property.template call<Write>(env, self, argc, value, instance);
+        This* instance = nullptr;
+        try {
+          instance = unwrap_instance(env, self, type_id<Owner>()).template get<This>();
+        } catch (const type_error& e) {
+          throw type_error(property.name + ": " + e.what());
+        }
+        return property.template call<Write>(env, self, argc, value, *instance);
       }
     });
   }
@@ -3605,7 +3812,7 @@ struct property_accessors {
   napi_value call(napi_env env, napi_value parent, size_t argc, napi_value value,
                   Receiver&... receiver) {
     if constexpr (Write) {
-      if (!argc) throw type_error("anybind: property setter requires a value");
+      if (!argc) throw type_error(name + ": expected a value to set, got no arguments");
       using setter_traits = bound_traits<Setter, Owner>;
       using A = typename setter_traits::template arg_type<0>;
       storage_t<A> stored = [&] {
@@ -3739,12 +3946,12 @@ struct overload_record<Call, type_list<A...>> final : overload_base {
   bool try_call(napi_env env, call_receiver receiver, napi_value* argv, size_t argc,
                 napi_value* result, std::string* mismatch) override {
     if (requires_mutable_receiver && receiver.native.owner->read_only) {
-      *mismatch = "anybind: expected a mutable instance";
+      *mismatch = read_only_message;
       return false;
     }
     if (argc < min_args) {
-      *mismatch = "expected at least " + std::to_string(min_args) + " argument(s), got " +
-                  std::to_string(argc);
+      *mismatch = "expected at least " + std::to_string(min_args) +
+                  (min_args == 1 ? " argument, got " : " arguments, got ") + std::to_string(argc);
       return false;
     }
     // Extra arguments are ignored, as in JavaScript functions: TypeScript allows
@@ -3796,6 +4003,7 @@ struct overload_record<Call, type_list<A...>> final : overload_base {
  * exactly as for it alone.
  */
 struct overload_set {
+  /* How errors name the callee: `fn`, `Class.method` or `new Class`. */
   std::string name;
   const void* receiver_type = nullptr;  // Set only for instance methods.
   std::vector<std::unique_ptr<overload_base>> overloads;
@@ -3812,8 +4020,10 @@ struct overload_set {
 
   static napi_value invoke_static(napi_env env, napi_callback_info info) {
     return guard(env, [&] {
-      if (called_with_new(env, info))
-        throw type_error("anybind: static method is not a constructor");
+      if (called_with_new(env, info)) {
+        auto* set = static_cast<overload_set*>(callback_data(env, info));
+        throw type_error(set->name + " is not a constructor");
+      }
       return invoke_overloads(env, info);
     });
   }
@@ -3821,7 +4031,10 @@ struct overload_set {
   static napi_value construct(napi_env env, napi_callback_info info) {
     return guard(env, [&] {
       if (!called_with_new(env, info)) {
-        throw type_error("anybind: class constructor must be called with new");
+        auto* set = static_cast<overload_set*>(callback_data(env, info));
+        // `name` is `new Class`; match the engine's wording for class constructors.
+        throw type_error("Class constructor " + set->name.substr(4) +
+                         " cannot be invoked without 'new'");
       }
       auto* reg = type_registry::try_get(env);
       if (reg && reg->pending) {
@@ -3859,7 +4072,13 @@ struct overload_set {
       argv = heap_argv.data();
     }
     call_receiver receiver{self, {}};
-    if (set->receiver_type) receiver.native = unwrap_instance(env, self, set->receiver_type);
+    if (set->receiver_type) {
+      try {
+        receiver.native = unwrap_instance(env, self, set->receiver_type);
+      } catch (const type_error& e) {
+        throw type_error(set->name + "(): " + e.what());
+      }
+    }
     return set->dispatch(env, receiver, argv, argc);
   }
 
@@ -3868,7 +4087,7 @@ struct overload_set {
     if (overloads.size() == 1) {
       std::string mismatch;
       if (overloads[0]->try_call(env, receiver, argv, argc, &result, &mismatch)) return result;
-      throw type_error(mismatch);
+      throw type_error(name + "(): " + mismatch);
     }
 
     std::vector<size_t> order;
@@ -3900,7 +4119,7 @@ struct overload_set {
     for (size_t i : order) {
       if (overloads[i]->try_call(env, receiver, argv, argc, &result, &mismatches[i])) return result;
     }
-    std::string message = "no overload of " + name + "() matches the arguments:";
+    std::string message = name + "(): no overload matches the arguments:";
     const type_registry* registry = type_registry::try_get(env);
     for (size_t i = 0; i < overloads.size(); ++i) {
       message +=
@@ -5738,7 +5957,7 @@ class module_ {
                    std::unique_ptr<detail::overload_base> record, const char* summary) {
     auto local = type_local_name(name);
     auto constructors = std::make_unique<detail::overload_set>();
-    constructors->name = name;
+    constructors->name = std::string("new ") + name;
     std::string jsdoc;
     detail::jsdoc_prepend_summary(jsdoc, summary);
     class_binding binding{
