@@ -45,6 +45,16 @@ const cases = [
     "taking anybind::async_task as a parameter",
     /can only be returned to JavaScript as a Promise/,
   ],
+  [
+    15,
+    "passing a non-owning view through threadsafe_function",
+    /must be owning C\+\+ types/,
+  ],
+  [
+    16,
+    "returning threadsafe_function to JavaScript",
+    /can only be converted from a JS function/,
+  ],
 ];
 
 function build(id) {

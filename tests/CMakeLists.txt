@@ -1,4 +1,4 @@
-foreach(addon test_basic test_defaults test_bad_default test_ts test_registry test_classes test_ownership test_enums test_handles test_stl test_bigint test_struct test_callbacks test_overloads test_docs test_conversions test_binary test_async test_stubgen_unsupported test_stubgen_unbound)
+foreach(addon test_basic test_defaults test_bad_default test_ts test_registry test_classes test_ownership test_enums test_handles test_stl test_bigint test_struct test_callbacks test_overloads test_docs test_conversions test_binary test_async test_tsfn test_stubgen_unsupported test_stubgen_unbound)
   anybind_add_module(${addon} ${addon}.cpp)
   # The generator expression keeps multi-config generators (Visual Studio)
   # from appending a per-configuration subdirectory.
@@ -11,7 +11,7 @@ endforeach()
 
 # Build-time .d.ts for every addon whose initialization succeeds; the suite
 # checks they match `__anybind_dts__` at run time.
-foreach(addon test_basic test_defaults test_ts test_registry test_classes test_ownership test_enums test_handles test_stl test_bigint test_struct test_callbacks test_overloads test_docs test_conversions test_binary test_async)
+foreach(addon test_basic test_defaults test_ts test_registry test_classes test_ownership test_enums test_handles test_stl test_bigint test_struct test_callbacks test_overloads test_docs test_conversions test_binary test_async test_tsfn)
   anybind_generate_dts(${addon} OUTPUT "${CMAKE_BINARY_DIR}/tests/${addon}.d.ts")
   set_target_properties(${addon}_stubgen PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/tests/stubgen>")
@@ -25,9 +25,9 @@ foreach(addon test_bad_default test_stubgen_unsupported test_stubgen_unbound)
 endforeach()
 
 # Code that must be rejected at compile time. Excluded from the default build:
-# tests/compile_fail.test.mjs builds each target and expects cases 1..14 to fail
+# tests/compile_fail.test.mjs builds each target and expects cases 1..16 to fail
 # and case 0 (the same bindings with owning types) to succeed.
-foreach(case RANGE 0 14)
+foreach(case RANGE 0 16)
   anybind_add_module(compile_fail_${case} compile_fail.cpp)
   set_target_properties(compile_fail_${case} PROPERTIES
     EXCLUDE_FROM_ALL ON

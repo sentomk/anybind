@@ -19,9 +19,11 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <future>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <stdexcept>
@@ -4846,6 +4848,385 @@ template <typename Fn>
 auto async(Fn&& fn) {
   return async(std::string_view{}, std::forward<Fn>(fn));
 }
+
+/* === Thread-safe callbacks === */
+
+namespace detail {
+
+template <typename T>
+struct is_binary_view : std::false_type {};
+template <typename Byte>
+struct is_binary_view<anybind::basic_bytes_view<Byte>> : std::true_type {};
+template <typename Byte>
+struct is_binary_view<anybind::basic_array_buffer<Byte>> : std::true_type {};
+template <typename T>
+struct is_binary_view<anybind::typed_array<T>> : std::true_type {};
+
+template <typename T>
+struct tsfn_safe_type {
+  using U = std::decay_t<T>;
+  static constexpr bool value =
+      !contains_view_v<U> && !is_binary_view<U>::value && !std::is_base_of_v<anybind::value, U>;
+};
+
+inline std::string pending_js_exception_message(napi_env env) noexcept {
+  try {
+    bool pending = false;
+    if (napi_is_exception_pending(env, &pending) != napi_ok || !pending) {
+      return "JavaScript callback failed";
+    }
+    napi_value exc = nullptr;
+    if (napi_get_and_clear_last_exception(env, &exc) != napi_ok || exc == nullptr) {
+      return "JavaScript callback failed";
+    }
+    napi_value str = nullptr;
+    if (napi_coerce_to_string(env, exc, &str) != napi_ok || str == nullptr) {
+      return "JavaScript callback threw an exception";
+    }
+    size_t len = 0;
+    if (napi_get_value_string_utf8(env, str, nullptr, 0, &len) != napi_ok) {
+      return "JavaScript callback threw an exception";
+    }
+    std::string out(len, '\0');
+    if (napi_get_value_string_utf8(env, str, out.data(), len + 1, &len) != napi_ok) {
+      return "JavaScript callback threw an exception";
+    }
+    out.resize(len);
+    return out;
+  } catch (...) {
+    return "JavaScript callback threw an exception";
+  }
+}
+
+/*
+ * Shared ownership state for one `napi_threadsafe_function`.
+ *
+ * `napi_create_threadsafe_function` starts with `initial_thread_count = 1`,
+ * owned by `tsfn`. Every cross-thread call acquires a temporary thread count
+ * while holding `mutex`, unlocks before calling `napi_call_threadsafe_function`
+ * (so blocking calls never deadlock against `abort()` or `release()`), and
+ * releases its temporary count afterwards.
+ */
+struct tsfn_state {
+  mutable std::mutex mutex;
+  napi_threadsafe_function tsfn = nullptr;
+  napi_env env = nullptr;
+  std::thread::id js_thread;
+  bool closed = false;
+
+  void close(napi_threadsafe_function_release_mode mode) noexcept {
+    napi_threadsafe_function handle = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      handle = tsfn;
+      tsfn = nullptr;
+      closed = true;
+    }
+    if (handle != nullptr) {
+      napi_release_threadsafe_function(handle, mode);
+    }
+  }
+
+  ~tsfn_state() noexcept { close(napi_tsfn_release); }
+};
+
+template <typename R, typename... Args>
+struct tsfn_payload {
+  std::tuple<std::decay_t<Args>...> args;
+  std::optional<std::promise<R>> promise;
+
+  explicit tsfn_payload(std::tuple<std::decay_t<Args>...> a, bool with_promise)
+      : args(std::move(a)) {
+    if (with_promise) promise.emplace();
+  }
+};
+
+template <typename Tuple, size_t... I>
+void tsfn_convert_args(napi_env env, Tuple& args, napi_value* argv, std::index_sequence<I...>) {
+  ((argv[I] =
+        type_caster<std::tuple_element_t<I, Tuple>>::to_js(env, std::move(std::get<I>(args)))),
+   ...);
+}
+
+template <typename R, typename... Args>
+void tsfn_call_js(napi_env env, napi_value js_callback, void*, void* data) noexcept {
+  using payload_t = tsfn_payload<R, Args...>;
+  std::unique_ptr<payload_t> payload(static_cast<payload_t*>(data));
+  if (env == nullptr || js_callback == nullptr) {
+    if (payload->promise) {
+      payload->promise->set_exception(std::make_exception_ptr(
+          std::runtime_error("anybind::threadsafe_function: environment is closing")));
+    }
+    return;
+  }
+
+  try {
+    napi_value undefined = nullptr;
+    check(env, napi_get_undefined(env, &undefined));
+    napi_value result = nullptr;
+    napi_status status = napi_ok;
+    if constexpr (sizeof...(Args) == 0) {
+      status = napi_call_function(env, undefined, js_callback, 0, nullptr, &result);
+    } else {
+      napi_value argv[sizeof...(Args)];
+      tsfn_convert_args(env, payload->args, argv, std::index_sequence_for<Args...>{});
+      status = napi_call_function(env, undefined, js_callback, sizeof...(Args), argv, &result);
+    }
+
+    if (status != napi_ok) {
+      if (payload->promise) {
+        payload->promise->set_exception(
+            std::make_exception_ptr(std::runtime_error(pending_js_exception_message(env))));
+      }
+      // For fire-and-forget calls, leave any pending JS exception for Node-API to report.
+      return;
+    }
+
+    if (payload->promise) {
+      if constexpr (std::is_void_v<R>) {
+        payload->promise->set_value();
+      } else {
+        try {
+          payload->promise->set_value(cast_from_js<R>(env, result));
+        } catch (const type_error& e) {
+          throw type_error(std::string("callback return value: ") + e.what());
+        }
+      }
+    }
+  } catch (const error_already_set&) {
+    if (payload->promise) {
+      payload->promise->set_exception(
+          std::make_exception_ptr(std::runtime_error(pending_js_exception_message(env))));
+    }
+  } catch (const type_error& e) {
+    if (payload->promise) {
+      payload->promise->set_exception(std::current_exception());
+    } else {
+      napi_throw_type_error(env, nullptr, e.what());
+    }
+  } catch (const std::exception& e) {
+    if (payload->promise) {
+      payload->promise->set_exception(std::current_exception());
+    } else {
+      napi_throw_error(env, nullptr, e.what());
+    }
+  } catch (...) {
+    if (payload->promise) {
+      payload->promise->set_exception(std::current_exception());
+    } else {
+      napi_throw_error(env, nullptr, "unknown C++ exception");
+    }
+  }
+}
+
+}  // namespace detail
+
+/**
+ * Thread-safe handle to a JavaScript function (`napi_threadsafe_function`),
+ * callable from any thread. Copies share the same underlying handle and release
+ * it automatically once the last copy is destroyed (or when `release()` /
+ * `abort()` is called).
+ *
+ * Arguments and return values cross threads by ownership, so non-owning views
+ * (`std::string_view`, `bytes_view`, `typed_array<T>`) and scoped JS handles
+ * (`value`, `object`, `function`) are rejected at compile time.
+ */
+template <typename Sig>
+class threadsafe_function;
+
+template <typename R, typename... Args>
+class threadsafe_function<R(Args...)> {
+  static_assert((detail::tsfn_safe_type<Args>::value && ...),
+                "anybind::threadsafe_function: arguments must be owning C++ types that can cross "
+                "threads (use std::string or anybind::bytes instead of non-owning views or JS "
+                "handles)");
+  static_assert(std::is_void_v<R> ||
+                    (!std::is_reference_v<R> && !std::is_const_v<R> && !std::is_volatile_v<R> &&
+                     !std::is_pointer_v<R> && detail::tsfn_safe_type<R>::value),
+                "anybind::threadsafe_function: return type must be void or an owning C++ value "
+                "type (not a reference, pointer, view, or JS handle)");
+
+ public:
+  threadsafe_function() noexcept = default;
+
+  /**
+   * Creates a thread-safe callback from a scoped JS `function`, with an optional
+   * queue limit (`0` = unbounded) and async resource name.
+   */
+  static threadsafe_function create(
+      const function& callback, size_t max_queue_size = 0,
+      std::string_view resource_name = "anybind::threadsafe_function") {
+    if (!callback) {
+      throw std::invalid_argument("anybind::threadsafe_function: callback handle is empty");
+    }
+    return from_raw(callback.env(), callback.raw(), max_queue_size, resource_name);
+  }
+
+  explicit operator bool() const noexcept {
+    if (!state_) return false;
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return !state_->closed && state_->tsfn != nullptr;
+  }
+
+  /**
+   * Queues a call on the JS thread and returns a `std::future<R>` settled with
+   * the JS callback's return value (or any JS/conversion error). Safe to call
+   * from any thread, including the JS thread when the queue is unbounded.
+   */
+  std::future<R> call_async(Args... args) const {
+    auto payload = std::make_unique<detail::tsfn_payload<R, Args...>>(
+        std::tuple<std::decay_t<Args>...>(std::forward<Args>(args)...), true);
+    std::future<R> future = payload->promise->get_future();
+    if (!enqueue(std::move(payload), napi_tsfn_blocking)) {
+      std::promise<R> failed;
+      failed.set_exception(std::make_exception_ptr(
+          std::runtime_error("anybind::threadsafe_function: callback is closed")));
+      return failed.get_future();
+    }
+    return future;
+  }
+
+  /**
+   * Queues a fire-and-forget call on the JS thread (blocking if the queue is
+   * bounded and full). Returns `false` if the callback is empty, released,
+   * aborted, or closing.
+   */
+  template <typename Ret = R, std::enable_if_t<std::is_void_v<Ret>, int> = 0>
+  bool call(Args... args) const {
+    return enqueue(std::make_unique<detail::tsfn_payload<R, Args...>>(
+                       std::tuple<std::decay_t<Args>...>(std::forward<Args>(args)...), false),
+                   napi_tsfn_blocking);
+  }
+
+  /**
+   * Queues a fire-and-forget call without blocking. Returns `false` if the queue
+   * is full or the callback is empty, released, aborted, or closing.
+   */
+  template <typename Ret = R, std::enable_if_t<std::is_void_v<Ret>, int> = 0>
+  bool try_call(Args... args) const {
+    return enqueue(std::make_unique<detail::tsfn_payload<R, Args...>>(
+                       std::tuple<std::decay_t<Args>...>(std::forward<Args>(args)...), false),
+                   napi_tsfn_nonblocking);
+  }
+
+  /**
+   * Calls the JS callback from a background thread and blocks until it returns.
+   * Throws if called from the JS thread itself (which would deadlock) or if the
+   * JS callback throws or the environment closes.
+   */
+  template <typename Ret = R, std::enable_if_t<!std::is_void_v<Ret>, int> = 0>
+  Ret call(Args... args) const {
+    if (state_ && std::this_thread::get_id() == state_->js_thread) {
+      throw std::runtime_error(
+          "anybind::threadsafe_function::call: cannot block for a return value on the JS thread; "
+          "use call_async() instead");
+    }
+    return call_async(std::forward<Args>(args)...).get();
+  }
+
+  auto operator()(Args... args) const { return call(std::forward<Args>(args)...); }
+
+  /** Releases the underlying handle; already-queued calls still run. */
+  void release() noexcept {
+    if (state_) state_->close(napi_tsfn_release);
+  }
+
+  /** Aborts the underlying handle, unblocking blocked callers and rejecting new calls. */
+  void abort() noexcept {
+    if (state_) state_->close(napi_tsfn_abort);
+  }
+
+  /** Keeps the JS event loop alive while this handle is active (JS thread only). */
+  void ref() const {
+    if (!state_) return;
+    if (std::this_thread::get_id() != state_->js_thread) {
+      throw std::runtime_error(
+          "anybind::threadsafe_function::ref: must be called on the JS thread");
+    }
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    if (state_->closed || state_->tsfn == nullptr) return;
+    detail::check(state_->env, napi_ref_threadsafe_function(state_->env, state_->tsfn));
+  }
+
+  /** Allows the JS event loop to exit even if this handle is still active (JS thread only). */
+  void unref() const {
+    if (!state_) return;
+    if (std::this_thread::get_id() != state_->js_thread) {
+      throw std::runtime_error(
+          "anybind::threadsafe_function::unref: must be called on the JS thread");
+    }
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    if (state_->closed || state_->tsfn == nullptr) return;
+    detail::check(state_->env, napi_unref_threadsafe_function(state_->env, state_->tsfn));
+  }
+
+ private:
+  template <typename T, typename SFINAE>
+  friend struct detail::type_caster;
+
+  explicit threadsafe_function(std::shared_ptr<detail::tsfn_state> state) noexcept
+      : state_(std::move(state)) {}
+
+  static threadsafe_function from_raw(napi_env env, napi_value func, size_t max_queue_size,
+                                      std::string_view resource_name) {
+    napi_value name = nullptr;
+    const char* ptr = resource_name.empty() ? "anybind::threadsafe_function" : resource_name.data();
+    const size_t len = resource_name.empty() ? NAPI_AUTO_LENGTH : resource_name.size();
+    detail::check(env, napi_create_string_utf8(env, ptr, len, &name));
+
+    auto state = std::make_shared<detail::tsfn_state>();
+    state->env = env;
+    state->js_thread = std::this_thread::get_id();
+    detail::check(env, napi_create_threadsafe_function(
+                           env, func, nullptr, name, max_queue_size, 1, nullptr, nullptr, nullptr,
+                           &detail::tsfn_call_js<R, Args...>, &state->tsfn));
+    return threadsafe_function(std::move(state));
+  }
+
+  bool enqueue(std::unique_ptr<detail::tsfn_payload<R, Args...>> payload,
+               napi_threadsafe_function_call_mode mode) const noexcept {
+    if (!state_) return false;
+    napi_threadsafe_function handle = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      if (state_->closed || state_->tsfn == nullptr) return false;
+      if (napi_acquire_threadsafe_function(state_->tsfn) != napi_ok) {
+        state_->closed = true;
+        return false;
+      }
+      handle = state_->tsfn;
+    }
+    const napi_status status = napi_call_threadsafe_function(handle, payload.get(), mode);
+    if (status == napi_ok) {
+      payload.release();
+    }
+    napi_release_threadsafe_function(handle, napi_tsfn_release);
+    return status == napi_ok;
+  }
+
+  std::shared_ptr<detail::tsfn_state> state_;
+};
+
+namespace detail {
+
+template <typename R, typename... Args>
+struct type_caster<anybind::threadsafe_function<R(Args...)>> {
+  using fn_t = anybind::threadsafe_function<R(Args...)>;
+  using ts = anybind::ts::function<ts_of<R>(ts_of<Args>...)>;
+
+  static fn_t from_js(napi_env env, napi_value value) {
+    expect_type(env, value, napi_function, "function");
+    return fn_t::from_raw(env, value, 0, "anybind::threadsafe_function");
+  }
+
+  static napi_value to_js(napi_env, const fn_t&) {
+    static_assert(always_false_v<R>,
+                  "anybind::threadsafe_function<Sig> can only be converted from a JS function "
+                  "parameter");
+  }
+};
+
+}  // namespace detail
 
 /** Handle to the module being initialized inside ANYBIND_MODULE. */
 class module_ {

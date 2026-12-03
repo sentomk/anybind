@@ -135,7 +135,7 @@ with this?_ It ships only once every release criterion below is met.
 4. **Binary data and async**
    - [x] Zero-copy `TypedArray` / `ArrayBuffer` / `Buffer` views
    - [x] Run work on a thread pool and return a `Promise`
-   - [ ] Thread-safe callbacks
+   - [x] Thread-safe callbacks
 5. **Polish**
    - [ ] Clear, consistent error messages
 

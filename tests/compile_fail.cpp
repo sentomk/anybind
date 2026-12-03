@@ -7,7 +7,8 @@
  * after the arg specifications instead of directly after the callable. Case 12: a
  * callable bound as an instance method without taking the instance first. Cases
  * 13 and 14: returning a JS handle from `anybind::async` and taking an
- * `anybind::async_task` as a parameter.
+ * `anybind::async_task` as a parameter. Cases 15 and 16: passing a non-owning
+ * view through `anybind::threadsafe_function` and returning one to JS.
  * Case 0 is the control: the same bindings with owning std::string compile.
  * Built on demand by tests/compile_fail.test.mjs (targets are EXCLUDE_FROM_ALL).
  */
@@ -53,6 +54,7 @@ ANYBIND_MODULE(compile_fail, m) {
   m.def("f9", [](int x) { return x; }, anybind::doc("Returns x."), anybind::arg("x"));
   anybind::class_<Text>(m, "Text").def("size", [](const Text& t) { return t.value.size(); });
   m.def("f10", [] { return anybind::async([] { return 42; }); });
+  m.def("f11", [](anybind::threadsafe_function<void(anybind::bytes)>) {});
 #elif ANYBIND_CF_CASE == 1
   m.def("f", [](std::vector<std::string_view> v) { return v.size() > 0; });
 #elif ANYBIND_CF_CASE == 2
@@ -84,7 +86,11 @@ ANYBIND_MODULE(compile_fail, m) {
   m.def("f", [] { return anybind::async([] { return anybind::value{}; }); });
 #elif ANYBIND_CF_CASE == 14
   m.def("f", [](anybind::async_task<int>) {});
+#elif ANYBIND_CF_CASE == 15
+  m.def("f", [](anybind::threadsafe_function<void(anybind::bytes_view)>) {});
+#elif ANYBIND_CF_CASE == 16
+  m.def("f", [] { return anybind::threadsafe_function<void(int)>{}; });
 #else
-#error "ANYBIND_CF_CASE must be 0..14"
+#error "ANYBIND_CF_CASE must be 0..16"
 #endif
 }
