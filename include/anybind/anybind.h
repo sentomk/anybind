@@ -4746,6 +4746,7 @@ struct type_caster<anybind::async_task<R>> {
   static anybind::async_task<R> from_js(napi_env, napi_value) {
     static_assert(always_false_v<R>,
                   "anybind::async_task<R> can only be returned to JavaScript as a Promise");
+    return {};
   }
 
   static napi_value to_js(napi_env env, anybind::async_task<R>&& value) {
@@ -4908,22 +4909,28 @@ inline std::string pending_js_exception_message(napi_env env) noexcept {
  * releases its temporary count afterwards.
  */
 struct tsfn_state {
-  mutable std::mutex mutex;
+  mutable std::recursive_mutex mutex;
   napi_threadsafe_function tsfn = nullptr;
   napi_env env = nullptr;
   std::thread::id js_thread;
   bool closed = false;
 
   void close(napi_threadsafe_function_release_mode mode) noexcept {
-    napi_threadsafe_function handle = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      handle = tsfn;
-      tsfn = nullptr;
-      closed = true;
-    }
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    napi_threadsafe_function handle = tsfn;
+    tsfn = nullptr;
+    closed = true;
     if (handle != nullptr) {
       napi_release_threadsafe_function(handle, mode);
+    }
+  }
+
+  static void finalize(napi_env, void* data, void*) noexcept {
+    std::unique_ptr<std::weak_ptr<tsfn_state>> weak(static_cast<std::weak_ptr<tsfn_state>*>(data));
+    if (auto state = weak->lock()) {
+      std::lock_guard<std::recursive_mutex> lock(state->mutex);
+      state->tsfn = nullptr;
+      state->closed = true;
     }
   }
 
@@ -5064,7 +5071,7 @@ class threadsafe_function<R(Args...)> {
 
   explicit operator bool() const noexcept {
     if (!state_) return false;
-    std::lock_guard<std::mutex> lock(state_->mutex);
+    std::lock_guard<std::recursive_mutex> lock(state_->mutex);
     return !state_->closed && state_->tsfn != nullptr;
   }
 
@@ -5143,7 +5150,7 @@ class threadsafe_function<R(Args...)> {
       throw std::runtime_error(
           "anybind::threadsafe_function::ref: must be called on the JS thread");
     }
-    std::lock_guard<std::mutex> lock(state_->mutex);
+    std::lock_guard<std::recursive_mutex> lock(state_->mutex);
     if (state_->closed || state_->tsfn == nullptr) return;
     detail::check(state_->env, napi_ref_threadsafe_function(state_->env, state_->tsfn));
   }
@@ -5155,7 +5162,7 @@ class threadsafe_function<R(Args...)> {
       throw std::runtime_error(
           "anybind::threadsafe_function::unref: must be called on the JS thread");
     }
-    std::lock_guard<std::mutex> lock(state_->mutex);
+    std::lock_guard<std::recursive_mutex> lock(state_->mutex);
     if (state_->closed || state_->tsfn == nullptr) return;
     detail::check(state_->env, napi_unref_threadsafe_function(state_->env, state_->tsfn));
   }
@@ -5177,9 +5184,12 @@ class threadsafe_function<R(Args...)> {
     auto state = std::make_shared<detail::tsfn_state>();
     state->env = env;
     state->js_thread = std::this_thread::get_id();
+    auto finalize_ref = std::make_unique<std::weak_ptr<detail::tsfn_state>>(state);
     detail::check(env, napi_create_threadsafe_function(
-                           env, func, nullptr, name, max_queue_size, 1, nullptr, nullptr, nullptr,
+                           env, func, nullptr, name, max_queue_size, 1, finalize_ref.get(),
+                           &detail::tsfn_state::finalize, nullptr,
                            &detail::tsfn_call_js<R, Args...>, &state->tsfn));
+    finalize_ref.release();
     return threadsafe_function(std::move(state));
   }
 
@@ -5188,7 +5198,7 @@ class threadsafe_function<R(Args...)> {
     if (!state_) return false;
     napi_threadsafe_function handle = nullptr;
     {
-      std::lock_guard<std::mutex> lock(state_->mutex);
+      std::lock_guard<std::recursive_mutex> lock(state_->mutex);
       if (state_->closed || state_->tsfn == nullptr) return false;
       if (napi_acquire_threadsafe_function(state_->tsfn) != napi_ok) {
         state_->closed = true;
@@ -5223,6 +5233,7 @@ struct type_caster<anybind::threadsafe_function<R(Args...)>> {
     static_assert(always_false_v<R>,
                   "anybind::threadsafe_function<Sig> can only be converted from a JS function "
                   "parameter");
+    return nullptr;
   }
 };
 
