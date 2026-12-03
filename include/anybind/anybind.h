@@ -432,10 +432,20 @@ struct typed_array_kind {
   using ts = Ts;
 };
 
-template <size_t Size, bool Signed>
-struct typed_array_int {
+/*
+ * Traits of an unsupported element type. They are complete, so code that names
+ * `ts` or `napi_type` before `typed_array<T>`'s static_assert runs (MSVC does in
+ * the type caster) still reaches that assertion instead of a lookup error.
+ */
+struct typed_array_unsupported {
   static constexpr bool supported = false;
+  static constexpr napi_typedarray_type napi_type = napi_uint8_array;
+  using ts = anybind::ts::never;
+  static constexpr const char* ts_name = "";
 };
+
+template <size_t Size, bool Signed>
+struct typed_array_int : typed_array_unsupported {};
 template <>
 struct typed_array_int<1, true> : typed_array_kind<napi_int8_array, anybind::ts::int8_array> {
   static constexpr const char* ts_name = "Int8Array";
@@ -472,9 +482,7 @@ struct typed_array_int<8, false>
 };
 
 template <typename T, typename = void>
-struct typed_array_traits {
-  static constexpr bool supported = false;
-};
+struct typed_array_traits : typed_array_unsupported {};
 template <typename T>
 struct typed_array_traits<T, std::enable_if_t<typed_array_integer_v<T>>>
     : typed_array_int<sizeof(T), std::is_signed_v<T>> {};
@@ -500,13 +508,16 @@ struct typed_array_traits<double>
  *    for (float& x : xs) x *= k;
  *  });
  */
+#define ANYBIND_DETAIL_TYPED_ARRAY_ELEMENT_ERROR                                   \
+  "anybind::typed_array<T>: T must be a supported TypedArray element type (an 8, " \
+  "16, 32 or 64-bit integer, float or double, optionally const; not bool or a "    \
+  "character type)"
+
 template <typename T>
 class typed_array {
   static_assert(detail::typed_array_traits<std::remove_const_t<T>>::supported &&
                     !std::is_volatile_v<T>,
-                "anybind::typed_array<T>: T must be a supported TypedArray element type "
-                "(an 8, 16, 32 or 64-bit integer, float or double, optionally const; not "
-                "bool or a character type)");
+                ANYBIND_DETAIL_TYPED_ARRAY_ELEMENT_ERROR);
 
  public:
   using element_type = T;
@@ -1175,6 +1186,8 @@ template <typename T>
 struct type_caster<anybind::typed_array<T>> {
   using elem_t = std::remove_const_t<T>;
   using traits = typed_array_traits<elem_t>;
+  static_assert(traits::supported && !std::is_volatile_v<T>,
+                ANYBIND_DETAIL_TYPED_ARRAY_ELEMENT_ERROR);
   using ts = typename traits::ts;
 
   static anybind::typed_array<T> from_js(napi_env env, napi_value value) {
@@ -1205,6 +1218,7 @@ struct type_caster<anybind::typed_array<T>> {
     return result;
   }
 };
+#undef ANYBIND_DETAIL_TYPED_ARRAY_ELEMENT_ERROR
 
 /*
  * A JS number of milliseconds as a count of `Period` units. Integer counts must be exact up
