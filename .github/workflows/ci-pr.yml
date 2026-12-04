@@ -26,11 +26,13 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
+          set -euo pipefail
           if ! git rev-parse --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
-            git fetch --no-tags --depth=1 origin "${BASE_REF}"
+            git fetch --no-tags origin "${BASE_REF}:refs/remotes/origin/${BASE_REF}"
           fi
           docs_changed=false
           code_changed=false
+          changed_files="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
           while IFS= read -r file; do
             [ -z "$file" ] && continue
             case "$file" in
@@ -43,7 +45,7 @@ jobs:
                 code_changed=true
                 ;;
             esac
-          done < <(git diff --name-only "origin/${BASE_REF}...HEAD")
+          done <<< "$changed_files"
           echo "code=${code_changed}" >> "$GITHUB_OUTPUT"
           echo "docs=${docs_changed}" >> "$GITHUB_OUTPUT"
           echo "Detected changes: code=${code_changed}, docs=${docs_changed}"

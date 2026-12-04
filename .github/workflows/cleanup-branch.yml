@@ -51,7 +51,7 @@ jobs:
               });
               core.info(`Deleted merged branch: ${branch}`);
             } catch (error) {
-              if (error.status === 422) {
+              if (error.status === 404 || error.status === 422) {
                 core.info(`Branch ${branch} was already deleted.`);
                 return;
               }
