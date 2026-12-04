@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -64,6 +65,12 @@ ANYBIND_MODULE(test_conversions, m) {
       [](std::chrono::time_point<system_clock, std::chrono::seconds> at) { return at; }, "at"_a);
   m.def("secondsIn", [](std::chrono::seconds s) { return s.count(); }, "duration"_a);
   m.def("nanosIn", [](std::chrono::nanoseconds ns) { return ns.count(); }, "duration"_a);
+  m.def(
+      "floatMsIn", [](std::chrono::duration<float, std::milli> d) { return d.count(); },
+      "duration"_a);
+  m.def(
+      "int8MsIn", [](std::chrono::duration<int8_t, std::milli> d) { return +d.count(); },
+      "duration"_a);
   m.def("halfSecond", [] { return std::chrono::duration<double>(0.5); });
   // 300,000 years: beyond the +/-8.64e15 ms a Date can hold. std::chrono::hours may count
   // with a 32-bit int (MSVC), which this would overflow, so the count is 64-bit.
@@ -76,4 +83,10 @@ ANYBIND_MODULE(test_conversions, m) {
   anybind::class_<Moment>(m, "Date");
   m.def(
       "moment", [](const Moment&, system_clock::time_point at) { return at; }, "moment"_a, "at"_a);
+  m.def(
+      "momentOrText",
+      [](const std::variant<Moment, std::string>& v) {
+        return std::holds_alternative<Moment>(v) ? std::string("moment") : std::get<std::string>(v);
+      },
+      "value"_a);
 }

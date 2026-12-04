@@ -56,6 +56,51 @@ const cases = [
     /can only be converted from a JS function/,
   ],
   [17, "a typed_array of bool", /must be a supported TypedArray element type/],
+  [
+    18,
+    "value::as<const std::string&>()",
+    /cannot convert a JS value to a reference of a non-class type/,
+  ],
+  [
+    19,
+    "default value on a mutable bound-class reference parameter",
+    /mutable bound-class reference parameter \(T&\) cannot have a default value/,
+  ],
+  [
+    20,
+    "return_value_policy::move on a const reference",
+    /return_value_policy::move cannot move from a const object/,
+  ],
+  [
+    21,
+    "returning std::string_view from anybind::async",
+    /worker tasks cannot return non-owning views/,
+  ],
+  [
+    22,
+    "returning nested bytes_view from anybind::async",
+    /worker tasks cannot return non-owning views/,
+  ],
+  [
+    23,
+    "passing a raw pointer through threadsafe_function",
+    /must be owning C\+\+ types/,
+  ],
+  [
+    24,
+    "returning std::function through threadsafe_function",
+    /return type must be void or an owning C\+\+ value type/,
+  ],
+  [
+    25,
+    "std::function callback returning nested scoped JS handles",
+    /cannot return containers or structs holding scoped JS handles/,
+  ],
+  [
+    26,
+    "std::function callback returning non-owning binary view",
+    /cannot return non-owning binary views/,
+  ],
 ];
 
 function build(id) {

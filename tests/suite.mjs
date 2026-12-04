@@ -551,6 +551,8 @@ export function registerTests(test) {
     );
     const fn = (x) => x * 2;
     assert.equal(handles.echoFunction(fn), fn);
+    assert.equal(handles.makeEmptyViewValue(), "");
+    assert.equal(handles.makeEmptyKeyObject(), 99);
     assert.throws(() => handles.callZero(42), {
       name: "TypeError",
       message: /argument 1 \(fn\): expected function/,
@@ -960,6 +962,16 @@ export function registerTests(test) {
       cb.catchInCpp(() => {}),
       "no error",
     );
+    // Scoped JS handle returned directly from a callback escapes its inner scope.
+    const obj = { ok: 42 };
+    assert.equal(
+      cb.callReturningObject(() => obj),
+      obj,
+    );
+    assert.throws(() => cb.callReturningObject(() => 123), {
+      name: "TypeError",
+      message: /callback return value: expected object, got 123/,
+    });
   });
 
   test("keeps stored std::function callbacks alive across calls", () => {
@@ -1094,9 +1106,15 @@ export function registerTests(test) {
 
     // An explicit undefined selects a parameter's default.
     assert.equal(ov.pad("a", undefined), "a/8");
-    // Plain 64-bit integers take bigints too, also when overloaded.
+    // Plain 64-bit integers take bigints too, also when overloaded or wrapped.
     assert.equal(ov.wide(5n), "int64:5");
     assert.equal(ov.wide("x"), "string:x");
+    assert.equal(ov.wideOpt(5n), "opt:5");
+    assert.equal(ov.wideOpt(undefined), "opt:none");
+    assert.equal(ov.wideOpt("x"), "fallback");
+    assert.equal(ov.wideVar(9n), "var:9");
+    assert.equal(ov.wideVar("hi"), "var:hi");
+    assert.equal(ov.wideVar(true), "fallback");
   });
 
   test("converts an object argument once when another argument rules out an overload", () => {
@@ -2207,6 +2225,29 @@ export function registerTests(test) {
     });
     assert.throws(() => c.secondsIn(Number.NaN), TypeError);
     assert.throws(() => c.secondsIn(Number.POSITIVE_INFINITY), TypeError);
+    assert.throws(() => c.floatMsIn(1e100), {
+      name: "TypeError",
+      message: /milliseconds between/,
+    });
+    assert.throws(() => c.nanosIn(1e308), {
+      name: "TypeError",
+      message: /milliseconds between/,
+    });
+    assert.throws(() => c.int8MsIn(128), {
+      name: "TypeError",
+      message: /milliseconds between -128 and 127, got 128/,
+    });
+    // Large fractional second counts must not pass the floating-point tolerance.
+    assert.throws(() => c.secondsIn(6e17 + 512), {
+      name: "TypeError",
+      message: /whole number of seconds/,
+    });
+    assert.equal(c.momentOrText(new c.Date()), "moment");
+    assert.equal(c.momentOrText("hi"), "hi");
+    assert.throws(() => c.momentOrText(42), {
+      name: "TypeError",
+      message: /expected Date \| string, got 42/,
+    });
 
     // Wall-clock times are Dates with millisecond precision.
     const at = new Date(Date.UTC(2024, 6, 2, 12, 0, 0));
@@ -2243,6 +2284,13 @@ export function registerTests(test) {
     const raw = new Uint8Array([1, 2, 3, 4, 5]);
     assert.equal(b.sumBytes(raw), 15);
     assert.equal(b.sumBytes(raw.subarray(1, 4)), 9);
+    if (typeof Float16Array === "function") {
+      const f16 = new Float16Array(4);
+      assert.equal(b.maybeViewSize(f16), 8);
+      const backing = new Uint8Array(f16.buffer);
+      backing.set([1, 2, 3, 4, 5, 6, 7, 8]);
+      assert.equal(b.sumBytes(f16), 36);
+    }
     b.xorInPlace(raw.subarray(1, 4), 0xff);
     assert.deepEqual([...raw], [1, 2 ^ 0xff, 3 ^ 0xff, 4 ^ 0xff, 5]);
 

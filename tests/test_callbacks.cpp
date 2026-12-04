@@ -116,4 +116,8 @@ ANYBIND_MODULE(test_callbacks, m) {
         return std::function<int(int)>([f, g](int x) { return g(f(x)); });
       },
       "f"_a, "g"_a);
+
+  // Callback returning a scoped JS handle directly must escape its inner scope.
+  m.def(
+      "callReturningObject", [](const std::function<anybind::object()>& f) { return f(); }, "f"_a);
 }
