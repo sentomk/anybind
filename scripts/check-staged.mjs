@@ -73,7 +73,11 @@ function checkStaged() {
     const options = { cwd: snapshot, stdio: "inherit" };
     if (biomeFiles.length) {
       const biome = resolve("node_modules/@biomejs/biome/bin/biome");
-      execFileSync(process.execPath, [biome, "ci", ...biomeFiles], options);
+      execFileSync(
+        process.execPath,
+        [biome, "ci", "--no-errors-on-unmatched", ...biomeFiles],
+        options,
+      );
     }
     const clang = resolve(
       ".venv",

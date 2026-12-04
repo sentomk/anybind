@@ -32,6 +32,12 @@
           }
         }
       }
+    },
+    {
+      "includes": ["docs/**/*.md"],
+      "formatter": {
+        "enabled": false
+      }
     }
   ]
 }
