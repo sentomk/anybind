@@ -1,0 +1,255 @@
+name: CI (PR)
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Classify changed files so docs-only PRs skip native builds and run in ~30s.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+      docs: ${{ steps.detect.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect changed areas
+        id: detect
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if ! git rev-parse --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
+            git fetch --no-tags --depth=1 origin "${BASE_REF}"
+          fi
+          docs_changed=false
+          code_changed=false
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              docs/*|.github/workflows/docs.yml)
+                docs_changed=true
+                ;;
+              *.md|LICENSE)
+                ;;
+              *)
+                code_changed=true
+                ;;
+            esac
+          done < <(git diff --name-only "origin/${BASE_REF}...HEAD")
+          echo "code=${code_changed}" >> "$GITHUB_OUTPUT"
+          echo "docs=${docs_changed}" >> "$GITHUB_OUTPUT"
+          echo "Detected changes: code=${code_changed}, docs=${docs_changed}"
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: npm run setup:dev
+      - run: npx biome ci .
+      - name: Check C/C++ formatting with the pinned clang-format
+        run: npm run check:format
+      - run: node --test tests/dev-hooks.test.mjs
+
+  docs:
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: npm --prefix docs ci
+      - run: npm --prefix docs run build
+
+  # Primary Node.js version (.nvmrc) across all three desktop operating systems.
+  test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: npm test
+
+  # Exercise the contributor toolchain and check declarations with current and
+  # oldest supported TypeScript lines.
+  dts:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install contributor tools
+        run: |
+          npm run setup:dev
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - run: npm test
+      - run: npm run check:dts
+      - name: Type-check with TypeScript 5.6
+        run: npx -y -p typescript@5.6.3 tsc -p tests/tsconfig.dts.json
+
+  # Clang and C++20 compatibility (baseline stays C++17).
+  cxx20:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: cmake -S . -B build -DANYBIND_BUILD_TESTS=ON -DCMAKE_CXX_STANDARD=20
+        env:
+          CXX: clang++
+      - run: cmake --build build
+      - run: node --test tests/basic.test.mjs tests/compile_fail.test.mjs
+
+  # AddressSanitizer and UndefinedBehaviorSanitizer.
+  sanitizers:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: >-
+          cmake -S . -B build -DANYBIND_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+          "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=address,undefined"
+        env:
+          CXX: g++
+      - run: cmake --build build
+      - name: Run suite under ASan and UBSan
+        run: |
+          export LD_PRELOAD="$(g++ -print-file-name=libasan.so):$(g++ -print-file-name=libubsan.so)"
+          node --test tests/basic.test.mjs
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+
+  # Alternative Node-API hosts on Linux (full 3-OS matrix runs post-merge on main).
+  runtimes:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: oven-sh/setup-bun@v2
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: npm ci
+      - run: npm run build:test
+      - name: Run suite on Bun
+        run: bun tests/run.mjs
+      - name: Run suite on Deno
+        run: deno run --allow-all tests/run.mjs
+      - name: Install Electron
+        run: npm install --no-save electron
+      - name: Run suite on Electron (as Node)
+        env:
+          ELECTRON_RUN_AS_NODE: "1"
+        run: npx electron tests/run.mjs
+      - name: Run suite in the Electron main process
+        run: xvfb-run -a npx electron --no-sandbox tests/electron-main.cjs
+
+  # Packed npm tarball smoke test on Linux.
+  package:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Build the README example from the installed package
+        run: |
+          cp -r tests/consumer "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          npm init -y > /dev/null
+          npm install ../anybind-*.tgz
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release
+          addon=build/example.node
+          [ -f "$addon" ] || addon=build/Release/example.node
+          npx anybind-stubgen "$addon" example.d.ts
+          node check.mjs
+
+  # Single required status check referenced by branch protection on main.
+  pr-gate:
+    name: PR Gate
+    needs:
+      [changes, lint, docs, test, dts, cxx20, sanitizers, runtimes, package]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify required PR checks
+        env:
+          RESULTS_JSON: ${{ toJSON(needs) }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          DOCS_CHANGED: ${{ needs.changes.outputs.docs }}
+        run: |
+          node -e '
+            const results = JSON.parse(process.env.RESULTS_JSON);
+            const codeChanged = process.env.CODE_CHANGED === "true";
+            const docsChanged = process.env.DOCS_CHANGED === "true";
+            const mustSucceed = new Set(["changes", "lint"]);
+            if (docsChanged) mustSucceed.add("docs");
+            if (codeChanged) {
+              for (const j of ["test", "dts", "cxx20", "sanitizers", "runtimes", "package"]) {
+                mustSucceed.add(j);
+              }
+            }
+            let ok = true;
+            for (const [job, info] of Object.entries(results)) {
+              const allowed = mustSucceed.has(job) ? ["success"] : ["success", "skipped"];
+              const pass = allowed.includes(info.result);
+              console.log(`${pass ? "PASS" : "FAIL"}  ${job}: ${info.result}`);
+              if (!pass) ok = false;
+            }
+            if (!ok) process.exit(1);
+          '
