@@ -141,10 +141,11 @@ with this?_ It ships only once every release criterion below is met.
 
 ### Release criteria
 
-- [ ] Three real libraries fully bound with anybind, each covering a different area:
+- [x] Three real libraries fully bound with anybind, each covering a different area
+      (see `examples/`):
   - **md4c**: free functions and strings (the first integration)
   - **RE2**: classes and lifetimes
-  - **zstd or xxHash**: buffers, `bigint`, async
+  - **zstd**: buffers, `bigint`, async
 - [ ] CI green on Node.js 18–24, Electron, Bun and Deno, across Linux, macOS and Windows
 - [ ] Published comparison with `node-addon-api`: lines of binding code, compile time,
       binary size, call overhead

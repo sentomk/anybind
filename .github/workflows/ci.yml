@@ -187,6 +187,25 @@ jobs:
       - run: node --expose-gc examples/re2/demo.mjs
       - run: npx tsc --noEmit --strict examples/re2/build/re2.d.ts
 
+  # The zstd example: fetches zstd, builds it in Release with the binding's
+  # declarations, runs the demo and type-checks the declarations.
+  example-zstd:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: cmake -S examples/zstd -B examples/zstd/build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build examples/zstd/build --config Release --parallel
+      - run: node examples/zstd/demo.mjs
+      - run: npx tsc --noEmit --strict examples/zstd/build/zstd.d.ts
+
   # Installs the packed npm tarball into a fresh project and builds the README
   # example with it, as a user would.
   package:
