@@ -27,7 +27,15 @@ file(GLOB zstd_sources CONFIGURE_DEPENDS
   "${zstd_SOURCE_DIR}/lib/dictBuilder/*.c"
 )
 add_library(zstd_core STATIC ${zstd_sources})
-target_compile_definitions(zstd_core PUBLIC ZSTD_DISABLE_ASM)
+# zstd's headers mark its API visibility("default"), which overrides the hidden preset.
+# Node.js 22.15+ exports its own zstd, and on Linux the addon's calls would then bind to
+# that copy at load time, mixing two allocators. Empty macros keep zstd inside the addon.
+target_compile_definitions(zstd_core PUBLIC
+  ZSTD_DISABLE_ASM
+  ZSTDLIB_VISIBLE=
+  ZSTDERRORLIB_VISIBLE=
+  ZDICTLIB_VISIBLE=
+)
 # SYSTEM keeps warnings in zstd's headers out of the binding's -Werror build.
 target_include_directories(zstd_core SYSTEM PUBLIC "${zstd_SOURCE_DIR}/lib")
 set_target_properties(zstd_core PROPERTIES
