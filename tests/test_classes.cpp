@@ -1,5 +1,6 @@
 #include <anybind/anybind.h>
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -94,6 +95,29 @@ struct Token {
   Token(const Token&) = delete;
   Token& operator=(const Token&) = delete;
   ~Token() { --tokens_alive; }
+};
+
+/* Abstract base class bound with `anybind::no_init`. */
+struct AbstractShape {
+  virtual ~AbstractShape() = default;
+  virtual double area() const = 0;
+  int tag() const& { return 7; }
+};
+
+struct Disk : AbstractShape {
+  double radius = 0.0;
+  explicit Disk(double r) : radius(r) {}
+  double area() const override { return 3.0 * radius * radius; }
+  double scale(double k) & {
+    radius *= k;
+    return radius;
+  }
+};
+
+/* Copyable but not default-constructible: exercises std::array<T, N>::from_js. */
+struct NonDefaultItem {
+  int value;
+  explicit NonDefaultItem(int v) : value(v) {}
 };
 
 }  // namespace
@@ -255,6 +279,37 @@ ANYBIND_MODULE(test_classes, m) {
   m.def("makeToken", [](int v) { return Token(v); }, "value"_a);
   m.def("tokenValue", [](const Token& t) { return *t.value; }, "token"_a);
   m.def("tokensAlive", [] { return tokens_alive.load(); });
+
+  // Abstract base with `no_init`, derived class with `.base<>()`, ref-qualified
+  // methods, move-only lambdas in `def` / `def_property*`, and `std::array` of
+  // non-default-constructible bound classes.
+  anybind::class_<AbstractShape>(m, "AbstractShape", anybind::doc("An abstract shape."),
+                                 anybind::no_init)
+      .def("area", &AbstractShape::area)
+      .def("tag", &AbstractShape::tag);
+  anybind::class_<Disk>(m, "Disk", anybind::init<double>{}, "radius"_a)
+      .base<AbstractShape>()
+      .def("scale", &Disk::scale, "k"_a)
+      .def("bonus",
+           [bias = std::make_unique<double>(1.5)](const Disk& d) { return d.radius + *bias; })
+      .def_property_readonly("diameter", [factor = std::make_unique<double>(2.0)](
+                                             const Disk& d) { return d.radius * *factor; })
+      .def_property(
+          "r", [scale = std::make_unique<double>(1.0)](const Disk& d) { return d.radius * *scale; },
+          [scale = std::make_unique<double>(1.0)](Disk& d, double next) {
+            d.radius = next / *scale;
+          });
+  m.def(
+      "makeDisk",
+      [](double r) -> std::unique_ptr<AbstractShape> { return std::make_unique<Disk>(r); },
+      "radius"_a);
+  m.def("shapeArea", [](const AbstractShape& s) { return s.area(); }, "shape"_a);
+
+  anybind::class_<NonDefaultItem>(m, "NonDefaultItem", anybind::init<int>{}, "value"_a);
+  m.def(
+      "sumPairItems",
+      [](const std::array<NonDefaultItem, 2>& items) { return items[0].value + items[1].value; },
+      "items"_a);
 
   // The last registration must resolve both earlier signatures and its own constructor.
   anybind::class_<Later>(m, "Later", anybind::init<const Later&>{}, "other"_a = Later{});

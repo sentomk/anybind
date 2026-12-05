@@ -33,23 +33,6 @@ struct Other {
 
 }  // namespace
 
-namespace anybind {
-namespace detail {
-
-template <>
-struct type_caster<Alpha> {
-  using ts = anybind::ts::bound<Alpha>;
-  static Alpha from_js(napi_env, napi_value) { return {}; }
-  static napi_value to_js(napi_env env, Alpha) {
-    napi_value u;
-    check(env, napi_get_undefined(env, &u));
-    return u;
-  }
-};
-
-}  // namespace detail
-}  // namespace anybind
-
 static std::string run_checks(napi_env env) {
   using anybind::detail::type_registry;
 

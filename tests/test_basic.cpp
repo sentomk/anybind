@@ -51,4 +51,17 @@ ANYBIND_MODULE(test_basic, m) {
   m.def(
       "fits", [](float a, uint8_t b, int64_t c) { return a + b + c; }, "a"_a = 2, "b"_a = 255,
       "c"_a = -1);
+  // Strict-mode ES reserved words must also be escaped in generated `.d.ts`.
+  m.def("strictParams", [](int a, int b) { return a + b; }, "public"_a, "interface"_a);
+  // `type_error` and `js_error` inherit from `std::runtime_error`; `bytes` ergonomics.
+  static_assert(std::is_base_of_v<std::runtime_error, anybind::type_error>);
+  static_assert(std::is_base_of_v<std::runtime_error, anybind::js_error>);
+  static_assert(std::is_nothrow_copy_constructible_v<anybind::js_error>);
+  static_assert(!std::is_copy_constructible_v<anybind::module_>);
+  static_assert(!std::is_move_constructible_v<anybind::module_>);
+  m.def("bytesFromView", [](anybind::bytes_view v) {
+    anybind::bytes copy(v);
+    if (!copy.empty()) copy[0] = static_cast<uint8_t>(copy[0] + 1);
+    return copy.byte_length() == copy.size() ? copy : anybind::bytes{};
+  });
 }

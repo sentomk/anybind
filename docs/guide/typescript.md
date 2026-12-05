@@ -93,18 +93,20 @@ export function clamp(value: number, max?: number): number;
 `*/` sequences inside doc strings are escaped automatically so user text cannot close the
 comment early.
 
-## Structured type descriptors (`anybind::ts`)
+## Structured type descriptors
 
 Internally, every `type_caster<T>` declares a compile-time type tree `using ts = ...`
-composed of nodes in `namespace anybind::ts`:
+composed of internal descriptor nodes under `namespace anybind::detail::ts`:
 
-- Primitives and built-ins: `ts::void_`, `ts::boolean`, `ts::number`, `ts::bigint`,
-  `ts::string`, `ts::null`, `ts::undefined`, `ts::unknown`, `ts::never`, `ts::date`,
-  `ts::array_buffer`, `ts::array_buffer_view`, and all typed array nodes
-  (`ts::int8_array`, `ts::uint8_array`, `ts::uint8_clamped_array`, `ts::int16_array`,
-  `ts::uint16_array`, `ts::int32_array`, `ts::uint32_array`, `ts::float32_array`,
-  `ts::float64_array`, `ts::bigint64_array`, `ts::biguint64_array`).
-- Compound types: `ts::literal<V>`, `ts::array<T>`, `ts::promise<T>`, `ts::tuple<Ts...>`,
-  `ts::union_<Ts...>`, `ts::record<K, V>`, `ts::object<ts::field<Name, Type, Opt>...>`,
-  `ts::function<R(Args...)>` (with `ts::rest<T>`), `ts::bound<T>`, and `ts::io<In, Out>`
-  for types whose TypeScript representation differs in parameter vs. return position.
+- Primitives and built-ins: `void_`, `boolean`, `number`, `bigint`, `string`, `null`,
+  `undefined`, `unknown`, `never`, `date`, `array_buffer`, `array_buffer_view`, and all
+  typed array nodes (`int8_array`, `uint8_array`, `uint8_clamped_array`, `int16_array`,
+  `uint16_array`, `int32_array`, `uint32_array`, `float32_array`, `float64_array`,
+  `bigint64_array`, `biguint64_array`).
+- Compound types: `literal<V>`, `array<T>`, `promise<T>`, `tuple<Ts...>`, `union_<Ts...>`,
+  `record<K, V>`, `object<field<Name, Type, Opt>...>`, `function<R(Args...)>` (with
+  `rest<T>`), `bound<T>`, and `io<In, Out>` for types whose TypeScript representation
+  differs in parameter vs. return position.
+
+The descriptor nodes and `type_caster` extension point are kept internal in 0.1.0 so they
+can evolve before a public custom-caster API is stabilized.

@@ -67,6 +67,16 @@ struct ProtoKey {
   int value = 0;
 };
 
+/* Explicit `{ v: undefined }` must be accepted for an `anybind::value` field. */
+struct ValueBox {
+  anybind::value v;
+};
+
+/* Leading-underscore member must not generate a reserved `__` identifier. */
+struct LeadingUnderscore {
+  int _id = 0;
+};
+
 /* Counts copies so tests can check that converted arguments are moved, not copied. */
 static int g_tracked_copies = 0;
 
@@ -95,6 +105,8 @@ ANYBIND_STRUCT(Tracked, n);
 ANYBIND_STRUCT(ProtoRequired, constructor);
 ANYBIND_STRUCT(ProtoOptional, toString);
 ANYBIND_STRUCT_DEFAULTS(ProtoDefaults, constructor, valueOf);
+ANYBIND_STRUCT(ValueBox, v);
+ANYBIND_STRUCT(LeadingUnderscore, _id);
 
 namespace anybind {
 template <>
@@ -142,6 +154,8 @@ ANYBIND_MODULE(test_struct, m) {
   m.def("echoProtoDefaults", [](const ProtoDefaults& v) { return v; }, "v"_a);
 
   m.def("echoProtoKey", [](const ProtoKey& v) { return v; }, "v"_a);
+  m.def("echoValueBox", [](const ValueBox& b) { return b; }, "box"_a);
+  m.def("echoLeadingUnderscore", [](const LeadingUnderscore& v) { return v; }, "v"_a);
 
   // Every way of receiving an argument must avoid copying the converted value.
   m.def("trackedCopies", [] { return g_tracked_copies; });

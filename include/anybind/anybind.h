@@ -8,6 +8,9 @@
 #define NAPI_VERSION 8
 #endif
 #include <node_api.h>
+#if NAPI_VERSION < 8
+#error "anybind requires NAPI_VERSION >= 8"
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -68,13 +71,10 @@ class error_already_set : public std::exception {
 };
 
 /** Throw this from bound code to raise a JavaScript TypeError. */
-class type_error : public std::exception {
+class type_error : public std::runtime_error {
  public:
-  explicit type_error(std::string message) : message_(std::move(message)) {}
-  const char* what() const noexcept override { return message_.c_str(); }
-
- private:
-  std::string message_;
+  explicit type_error(const std::string& message) : std::runtime_error(message) {}
+  explicit type_error(const char* message) : std::runtime_error(message) {}
 };
 
 /**
@@ -86,23 +86,32 @@ class type_error : public std::exception {
  * `TypeError` and `RangeError` keep their class, other errors keep their `name`,
  * and the original `stack` is kept. Other properties of the original are not.
  */
-class js_error : public std::exception {
+class js_error : public std::runtime_error {
+  struct state {
+    std::string name;
+    std::string message;
+    std::string stack;
+  };
+
  public:
   js_error(std::string name, std::string message, std::string stack = {})
-      : name_(std::move(name)), message_(std::move(message)), stack_(std::move(stack)) {}
+      : std::runtime_error(message),
+        state_(std::make_shared<const state>(
+            state{std::move(name), std::move(message), std::move(stack)})) {}
 
-  const char* what() const noexcept override { return message_.c_str(); }
+  js_error(const js_error&) noexcept = default;
+  js_error& operator=(const js_error&) noexcept = default;
+
+  const char* what() const noexcept override { return state_->message.c_str(); }
   /** The error's `name`, such as `"TypeError"`; empty if a non-error value was thrown. */
-  const std::string& name() const noexcept { return name_; }
+  const std::string& name() const noexcept { return state_->name; }
   /** The error's `message`, or the thrown value as a string. */
-  const std::string& message() const noexcept { return message_; }
+  const std::string& message() const noexcept { return state_->message; }
   /** The error's `stack`, or empty if it had none. */
-  const std::string& stack() const noexcept { return stack_; }
+  const std::string& stack() const noexcept { return state_->stack; }
 
  private:
-  std::string name_;
-  std::string message_;
-  std::string stack_;
+  std::shared_ptr<const state> state_;
 };
 
 /**
@@ -149,8 +158,9 @@ namespace literals {
 inline arg operator""_a(const char* name, size_t) { return arg(name); }
 }  // namespace literals
 
-/* === TypeScript type descriptors === */
+/* === TypeScript type descriptors (internal) === */
 
+namespace detail {
 namespace ts {
 
 struct void_ {};
@@ -162,36 +172,36 @@ struct null {};
 struct undefined {};
 struct unknown {};
 struct never {};
-/** The built-in `Date` class. */
+/* The built-in `Date` class. */
 struct date {};
-/** The built-in `Int8Array` class. */
+/* The built-in `Int8Array` class. */
 struct int8_array {};
-/** The built-in `Uint8Array` class, which Node.js `Buffer` extends. */
+/* The built-in `Uint8Array` class, which Node.js `Buffer` extends. */
 struct uint8_array {};
-/** The built-in `Uint8ClampedArray` class. */
+/* The built-in `Uint8ClampedArray` class. */
 struct uint8_clamped_array {};
-/** The built-in `Int16Array` class. */
+/* The built-in `Int16Array` class. */
 struct int16_array {};
-/** The built-in `Uint16Array` class. */
+/* The built-in `Uint16Array` class. */
 struct uint16_array {};
-/** The built-in `Int32Array` class. */
+/* The built-in `Int32Array` class. */
 struct int32_array {};
-/** The built-in `Uint32Array` class. */
+/* The built-in `Uint32Array` class. */
 struct uint32_array {};
-/** The built-in `Float32Array` class. */
+/* The built-in `Float32Array` class. */
 struct float32_array {};
-/** The built-in `Float64Array` class. */
+/* The built-in `Float64Array` class. */
 struct float64_array {};
-/** The built-in `BigInt64Array` class. */
+/* The built-in `BigInt64Array` class. */
 struct bigint64_array {};
-/** The built-in `BigUint64Array` class. */
+/* The built-in `BigUint64Array` class. */
 struct biguint64_array {};
-/** Any typed array or `DataView` (the built-in `ArrayBufferView` interface). */
+/* Any typed array or `DataView` (the built-in `ArrayBufferView` interface). */
 struct array_buffer_view {};
-/** The built-in `ArrayBuffer` class. */
+/* The built-in `ArrayBuffer` class. */
 struct array_buffer {};
 
-/**
+/*
  * Literal type: supports `bool`, integral types, and `const char*` pointing to
  * a namespace-scope `constexpr char[]` (C++17 NTTP).
  */
@@ -203,7 +213,7 @@ struct literal {
 template <typename T>
 struct array {};
 
-/** The built-in `Promise<T>` class. */
+/* The built-in `Promise<T>` class. */
 template <typename T>
 struct promise {};
 
@@ -226,7 +236,7 @@ struct field {
 template <typename... Fields>
 struct object {};
 
-/** Rest parameter inside `ts::function`, rendered as `...args: T[]`. */
+/* Rest parameter inside `ts::function`, rendered as `...args: T[]`. */
 template <typename T>
 struct rest {};
 
@@ -236,15 +246,16 @@ struct function;
 template <typename R, typename... Args>
 struct function<R(Args...)> {};
 
-/** Placeholder for a bound C++ class `T`; resolved via the runtime registry. */
+/* Placeholder for a bound C++ class `T`; resolved via the runtime registry. */
 template <typename T>
 struct bound {};
 
-/** Type whose TypeScript representation differs in parameter vs return position. */
+/* Type whose TypeScript representation differs in parameter vs return position. */
 template <typename In, typename Out>
 struct io {};
 
 }  // namespace ts
+}  // namespace detail
 
 /**
  * A 64-bit integer that converts to and from a JavaScript `bigint`, keeping
@@ -264,6 +275,11 @@ struct bigint {
   constexpr operator T() const noexcept { return value; }
 };
 
+template <typename Byte>
+class basic_bytes_view;
+using bytes_view = basic_bytes_view<const uint8_t>;
+using mutable_bytes_view = basic_bytes_view<uint8_t>;
+
 /**
  * Binary data, copied from any typed array, `DataView` or `ArrayBuffer` (including a
  * Node.js `Buffer`) and returned as a new `Uint8Array`. A `std::string` is always text
@@ -273,20 +289,26 @@ struct bigint {
  */
 class bytes {
  public:
+  using value_type = uint8_t;
+
   bytes() = default;
   explicit bytes(std::vector<uint8_t> data) noexcept : data_(std::move(data)) {}
   bytes(const void* data, size_t size)
       : data_(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size) {}
   explicit bytes(std::string_view data) : bytes(data.data(), data.size()) {}
+  explicit bytes(bytes_view data);
 
   uint8_t* data() noexcept { return data_.data(); }
   const uint8_t* data() const noexcept { return data_.data(); }
   size_t size() const noexcept { return data_.size(); }
+  size_t byte_length() const noexcept { return data_.size(); }
   bool empty() const noexcept { return data_.empty(); }
   uint8_t* begin() noexcept { return data_.data(); }
   uint8_t* end() noexcept { return data_.data() + data_.size(); }
   const uint8_t* begin() const noexcept { return data_.data(); }
   const uint8_t* end() const noexcept { return data_.data() + data_.size(); }
+  uint8_t& operator[](size_t index) noexcept { return data_[index]; }
+  const uint8_t& operator[](size_t index) const noexcept { return data_[index]; }
 
   /** The bytes as characters, for C++ APIs that take binary data as a string view. */
   std::string_view view() const noexcept {
@@ -316,6 +338,7 @@ class basic_bytes_view {
                 "anybind::basic_bytes_view<Byte>: Byte must be uint8_t or const uint8_t");
 
  public:
+  using value_type = Byte;
   static constexpr size_t npos = static_cast<size_t>(-1);
 
   basic_bytes_view() noexcept = default;
@@ -360,13 +383,12 @@ class basic_bytes_view {
   size_t size_ = 0;
 };
 
-using bytes_view = basic_bytes_view<const uint8_t>;
-using mutable_bytes_view = basic_bytes_view<uint8_t>;
+inline bytes::bytes(bytes_view data) : bytes(data.data(), data.size()) {}
 
 /**
  * Non-owning, zero-copy view of a JavaScript `ArrayBuffer`. Rejects typed arrays
  * and `DataView` (use `bytes_view` or `typed_array<T>` for those) as well as
- * detached `ArrayBuffer` instances.
+ * detached `ArrayBuffer` instances. Returning a view copies into a new `ArrayBuffer`.
  */
 template <typename Byte>
 class basic_array_buffer {
@@ -374,6 +396,7 @@ class basic_array_buffer {
                 "anybind::basic_array_buffer<Byte>: Byte must be uint8_t or const uint8_t");
 
  public:
+  using value_type = Byte;
   static constexpr size_t npos = static_cast<size_t>(-1);
   basic_array_buffer() noexcept = default;
   basic_array_buffer(Byte* data, size_t size) noexcept : data_(data), size_(size) {}
@@ -417,13 +440,17 @@ namespace detail {
  * types and `bool` are excluded: they are text or flags, not numbers.
  */
 template <typename T>
-inline constexpr bool typed_array_integer_v =
-    std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, char> &&
-    !std::is_same_v<T, wchar_t> && !std::is_same_v<T, char16_t> && !std::is_same_v<T, char32_t>
+inline constexpr bool is_character_type_v =
+    std::is_same_v<T, char> || std::is_same_v<T, wchar_t> || std::is_same_v<T, char16_t> ||
+    std::is_same_v<T, char32_t>
 #if defined(__cpp_char8_t)
-    && !std::is_same_v<T, char8_t>
+    || std::is_same_v<T, char8_t>
 #endif
     ;
+
+template <typename T>
+inline constexpr bool typed_array_integer_v =
+    std::is_integral_v<T> && !std::is_same_v<T, bool> && !is_character_type_v<T>;
 
 template <napi_typedarray_type Kind, typename Ts>
 struct typed_array_kind {
@@ -440,44 +467,50 @@ struct typed_array_kind {
 struct typed_array_unsupported {
   static constexpr bool supported = false;
   static constexpr napi_typedarray_type napi_type = napi_uint8_array;
-  using ts = anybind::ts::never;
+  using ts = anybind::detail::ts::never;
   static constexpr const char* ts_name = "";
 };
 
 template <size_t Size, bool Signed>
 struct typed_array_int : typed_array_unsupported {};
 template <>
-struct typed_array_int<1, true> : typed_array_kind<napi_int8_array, anybind::ts::int8_array> {
+struct typed_array_int<1, true>
+    : typed_array_kind<napi_int8_array, anybind::detail::ts::int8_array> {
   static constexpr const char* ts_name = "Int8Array";
 };
 template <>
-struct typed_array_int<1, false> : typed_array_kind<napi_uint8_array, anybind::ts::uint8_array> {
+struct typed_array_int<1, false>
+    : typed_array_kind<napi_uint8_array, anybind::detail::ts::uint8_array> {
   static constexpr const char* ts_name = "Uint8Array";
 };
 template <>
-struct typed_array_int<2, true> : typed_array_kind<napi_int16_array, anybind::ts::int16_array> {
+struct typed_array_int<2, true>
+    : typed_array_kind<napi_int16_array, anybind::detail::ts::int16_array> {
   static constexpr const char* ts_name = "Int16Array";
 };
 template <>
-struct typed_array_int<2, false> : typed_array_kind<napi_uint16_array, anybind::ts::uint16_array> {
+struct typed_array_int<2, false>
+    : typed_array_kind<napi_uint16_array, anybind::detail::ts::uint16_array> {
   static constexpr const char* ts_name = "Uint16Array";
 };
 template <>
-struct typed_array_int<4, true> : typed_array_kind<napi_int32_array, anybind::ts::int32_array> {
+struct typed_array_int<4, true>
+    : typed_array_kind<napi_int32_array, anybind::detail::ts::int32_array> {
   static constexpr const char* ts_name = "Int32Array";
 };
 template <>
-struct typed_array_int<4, false> : typed_array_kind<napi_uint32_array, anybind::ts::uint32_array> {
+struct typed_array_int<4, false>
+    : typed_array_kind<napi_uint32_array, anybind::detail::ts::uint32_array> {
   static constexpr const char* ts_name = "Uint32Array";
 };
 template <>
 struct typed_array_int<8, true>
-    : typed_array_kind<napi_bigint64_array, anybind::ts::bigint64_array> {
+    : typed_array_kind<napi_bigint64_array, anybind::detail::ts::bigint64_array> {
   static constexpr const char* ts_name = "BigInt64Array";
 };
 template <>
 struct typed_array_int<8, false>
-    : typed_array_kind<napi_biguint64_array, anybind::ts::biguint64_array> {
+    : typed_array_kind<napi_biguint64_array, anybind::detail::ts::biguint64_array> {
   static constexpr const char* ts_name = "BigUint64Array";
 };
 
@@ -488,12 +521,12 @@ struct typed_array_traits<T, std::enable_if_t<typed_array_integer_v<T>>>
     : typed_array_int<sizeof(T), std::is_signed_v<T>> {};
 template <>
 struct typed_array_traits<float>
-    : typed_array_kind<napi_float32_array, anybind::ts::float32_array> {
+    : typed_array_kind<napi_float32_array, anybind::detail::ts::float32_array> {
   static constexpr const char* ts_name = "Float32Array";
 };
 template <>
 struct typed_array_traits<double>
-    : typed_array_kind<napi_float64_array, anybind::ts::float64_array> {
+    : typed_array_kind<napi_float64_array, anybind::detail::ts::float64_array> {
   static constexpr const char* ts_name = "Float64Array";
 };
 }  // namespace detail
@@ -559,6 +592,21 @@ class typed_array {
 /** Selects the C++ constructor taking Args... for a class binding. */
 template <typename... Args>
 struct init {};
+
+/**
+ * Marks a `class_<T>` as not constructible from JavaScript (for abstract base
+ * classes or factory-created handles). Calling `new Class()` (or `super()` from
+ * a JavaScript subclass) throws a `TypeError`; instances can only be created by
+ * C++ factories or bound C++ derived classes using `.base<T>()`. The generated
+ * `.d.ts` emits `protected constructor();` so bound derived classes can extend
+ * the base type while direct construction is rejected.
+ *
+ *  anybind::class_<Shape>(m, "Shape", anybind::no_init).def("area", &Shape::area);
+ */
+struct no_init_t {
+  explicit constexpr no_init_t() = default;
+};
+inline constexpr no_init_t no_init{};
 
 /**
  * Marks an `enum_<E>` as a set of bit flags: any integer combination of its
@@ -742,7 +790,7 @@ struct ts_of_impl {
 
 template <typename T>
 struct ts_of_impl<T, std::enable_if_t<std::is_void_v<T>>> {
-  using type = anybind::ts::void_;
+  using type = anybind::detail::ts::void_;
 };
 
 template <typename T>
@@ -750,7 +798,7 @@ using ts_of = typename ts_of_impl<T>::type;
 
 template <>
 struct type_caster<bool> {
-  using ts = anybind::ts::boolean;
+  using ts = anybind::detail::ts::boolean;
   static bool from_js(napi_env env, napi_value value) {
     expect_type(env, value, napi_boolean, "boolean");
     bool result;
@@ -765,9 +813,18 @@ struct type_caster<bool> {
 };
 
 template <typename T>
-struct type_caster<T, std::enable_if_t<std::is_arithmetic_v<T> && !std::is_same_v<T, bool> &&
-                                       (!std::is_integral_v<T> || sizeof(T) <= 4)>> {
-  using ts = anybind::ts::number;
+struct type_caster<T, std::enable_if_t<is_character_type_v<T>>> {
+  static_assert(sizeof(T) == 0,
+                "anybind: character types (char, wchar_t, char16_t, char32_t, char8_t) do not "
+                "convert as JS numbers because char signedness varies across platforms; use "
+                "int8_t/uint8_t for integers or std::string/std::u16string for text");
+};
+
+template <typename T>
+struct type_caster<
+    T, std::enable_if_t<std::is_arithmetic_v<T> && !std::is_same_v<T, bool> &&
+                        !is_character_type_v<T> && (!std::is_integral_v<T> || sizeof(T) <= 4)>> {
+  using ts = anybind::detail::ts::number;
   static T from_js(napi_env env, napi_value value) {
     expect_type(env, value, napi_number, "number");
     double d;
@@ -871,7 +928,7 @@ T int64_from_js(napi_env env, napi_value value) {
 template <typename T>
 struct type_caster<
     T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool> && sizeof(T) == 8>> {
-  using ts = anybind::ts::number;
+  using ts = anybind::detail::ts::number;
   // The .d.ts says `number`, but a bigint argument is accepted too.
   static constexpr uint32_t js_kinds = js_kind::number | js_kind::bigint;
   static T from_js(napi_env env, napi_value value) { return int64_from_js<T>(env, value); }
@@ -892,8 +949,9 @@ struct type_caster<
 
 template <typename T>
 struct type_caster<anybind::bigint<T>> {
-  using ts = anybind::ts::io<anybind::ts::union_<anybind::ts::number, anybind::ts::bigint>,
-                             anybind::ts::bigint>;
+  using ts = anybind::detail::ts::io<
+      anybind::detail::ts::union_<anybind::detail::ts::number, anybind::detail::ts::bigint>,
+      anybind::detail::ts::bigint>;
   static anybind::bigint<T> from_js(napi_env env, napi_value value) {
     return anybind::bigint<T>(int64_from_js<T>(env, value));
   }
@@ -910,7 +968,7 @@ struct type_caster<anybind::bigint<T>> {
 
 template <>
 struct type_caster<std::string> {
-  using ts = anybind::ts::string;
+  using ts = anybind::detail::ts::string;
   static std::string from_js(napi_env env, napi_value value) {
     expect_type(env, value, napi_string, "string");
     size_t length = 0;
@@ -946,7 +1004,8 @@ template <typename T>
 struct caster_storage<
     T, std::enable_if_t<std::conjunction_v<std::negation<is_std_optional<T>>, is_bound_class<T>>>> {
   using type = instance_ref<T>;
-  static type store(T v) {
+  template <typename U = T>
+  static type store(U v) {
     type r;
     r.owned = std::make_shared<T>(std::move(v));
     r.ptr = r.owned.get();
@@ -978,7 +1037,7 @@ struct caster_storage<std::optional<T>,
   using type = std::optional<typename inner::type>;
   static type store(std::optional<T> v) {
     if (!v.has_value()) return std::nullopt;
-    return type(inner::store(*v));
+    return type(inner::store(std::move(*v)));
   }
   static std::optional<T> unwrap(type& v) {
     if (!v.has_value()) return std::nullopt;
@@ -1058,7 +1117,7 @@ void validate_sequence_default(napi_env env, const Range& values) {
 
 template <>
 struct type_caster<std::string_view> {
-  using ts = anybind::ts::string;
+  using ts = anybind::detail::ts::string;
   static std::string from_js(napi_env env, napi_value value) {
     return type_caster<std::string>::from_js(env, value);
   }
@@ -1076,7 +1135,7 @@ struct type_caster<std::string_view> {
  */
 template <>
 struct type_caster<std::u16string> {
-  using ts = anybind::ts::string;
+  using ts = anybind::detail::ts::string;
   static std::u16string from_js(napi_env env, napi_value value) {
     expect_type(env, value, napi_string, "string");
     size_t length = 0;
@@ -1095,7 +1154,7 @@ struct type_caster<std::u16string> {
 
 template <>
 struct type_caster<std::u16string_view> {
-  using ts = anybind::ts::string;
+  using ts = anybind::detail::ts::string;
   static std::u16string from_js(napi_env env, napi_value value) {
     return type_caster<std::u16string>::from_js(env, value);
   }
@@ -1186,9 +1245,10 @@ inline napi_value create_uint8_array(napi_env env, const void* src, size_t size)
 
 template <>
 struct type_caster<anybind::bytes> {
-  using ts = anybind::ts::io<
-      anybind::ts::union_<anybind::ts::array_buffer_view, anybind::ts::array_buffer>,
-      anybind::ts::uint8_array>;
+  using ts =
+      anybind::detail::ts::io<anybind::detail::ts::union_<anybind::detail::ts::array_buffer_view,
+                                                          anybind::detail::ts::array_buffer>,
+                              anybind::detail::ts::uint8_array>;
 
   static anybind::bytes from_js(napi_env env, napi_value value) {
     const auto info = extract_binary_bytes(env, value);
@@ -1202,9 +1262,10 @@ struct type_caster<anybind::bytes> {
 
 template <typename Byte>
 struct type_caster<anybind::basic_bytes_view<Byte>> {
-  using ts = anybind::ts::io<
-      anybind::ts::union_<anybind::ts::array_buffer_view, anybind::ts::array_buffer>,
-      anybind::ts::uint8_array>;
+  using ts =
+      anybind::detail::ts::io<anybind::detail::ts::union_<anybind::detail::ts::array_buffer_view,
+                                                          anybind::detail::ts::array_buffer>,
+                              anybind::detail::ts::uint8_array>;
 
   static anybind::basic_bytes_view<Byte> from_js(napi_env env, napi_value value) {
     const auto info = extract_binary_bytes(env, value);
@@ -1218,7 +1279,7 @@ struct type_caster<anybind::basic_bytes_view<Byte>> {
 
 template <typename Byte>
 struct type_caster<anybind::basic_array_buffer<Byte>> {
-  using ts = anybind::ts::array_buffer;
+  using ts = anybind::detail::ts::array_buffer;
 
   static anybind::basic_array_buffer<Byte> from_js(napi_env env, napi_value value) {
     bool is = false;
@@ -1281,22 +1342,23 @@ struct type_caster<anybind::typed_array<T>> {
 /* The unit of a `std::chrono` period, for error messages. */
 template <typename Period>
 std::string period_name() {
-  if constexpr (std::is_same_v<Period, std::nano>) {
+  using Reduced = typename Period::type;
+  if constexpr (std::is_same_v<Reduced, std::nano>) {
     return "nanoseconds";
-  } else if constexpr (std::is_same_v<Period, std::micro>) {
+  } else if constexpr (std::is_same_v<Reduced, std::micro>) {
     return "microseconds";
-  } else if constexpr (std::is_same_v<Period, std::milli>) {
+  } else if constexpr (std::is_same_v<Reduced, std::milli>) {
     return "milliseconds";
-  } else if constexpr (std::is_same_v<Period, std::ratio<1>>) {
+  } else if constexpr (std::is_same_v<Reduced, std::ratio<1>>) {
     return "seconds";
-  } else if constexpr (std::is_same_v<Period, std::ratio<60>>) {
+  } else if constexpr (std::is_same_v<Reduced, std::ratio<60>>) {
     return "minutes";
-  } else if constexpr (std::is_same_v<Period, std::ratio<3600>>) {
+  } else if constexpr (std::is_same_v<Reduced, std::ratio<3600>>) {
     return "hours";
-  } else if constexpr (std::is_same_v<Period, std::ratio<86400>>) {
+  } else if constexpr (std::is_same_v<Reduced, std::ratio<86400>>) {
     return "days";
   } else {
-    return "units of " + std::to_string(Period::num) + "/" + std::to_string(Period::den) +
+    return "units of " + std::to_string(Reduced::num) + "/" + std::to_string(Reduced::den) +
            " seconds";
   }
 }
@@ -1365,10 +1427,10 @@ double chrono_ms(std::chrono::duration<Rep, Period> value) {
   return std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(value).count();
 }
 
-/** Durations convert to and from a JS number of milliseconds, the unit of JS timers. */
+/* Durations convert to and from a JS number of milliseconds, the unit of JS timers. */
 template <typename Rep, typename Period>
 struct type_caster<std::chrono::duration<Rep, Period>> {
-  using ts = anybind::ts::number;
+  using ts = anybind::detail::ts::number;
   static std::chrono::duration<Rep, Period> from_js(napi_env env, napi_value value) {
     expect_type(env, value, napi_number, "number");
     double ms = 0;
@@ -1385,7 +1447,7 @@ struct type_caster<std::chrono::duration<Rep, Period>> {
 /* Wall-clock times convert to and from a JS `Date`, which has millisecond precision. */
 template <typename Duration>
 struct type_caster<std::chrono::time_point<std::chrono::system_clock, Duration>> {
-  using ts = anybind::ts::date;
+  using ts = anybind::detail::ts::date;
   using time_point = std::chrono::time_point<std::chrono::system_clock, Duration>;
   static constexpr double max_ms = 8.64e15;  // The range of a valid Date.
 
@@ -1420,7 +1482,7 @@ decltype(auto) forward_element(Elem& elem) {
 
 template <typename T>
 struct type_caster<std::optional<T>> {
-  using ts = anybind::ts::union_<ts_of<T>, anybind::ts::undefined>;
+  using ts = anybind::detail::ts::union_<ts_of<T>, anybind::detail::ts::undefined>;
   using result_t = storage_t<std::optional<T>>;
   template <typename Stored>
   static void validate_default(napi_env env, const std::optional<Stored>& value) {
@@ -1446,7 +1508,7 @@ struct type_caster<std::optional<T>> {
 template <typename T>
 struct type_caster<std::vector<T>> {
   using elem_t = intrinsic_t<T>;
-  using ts = anybind::ts::array<ts_of<elem_t>>;
+  using ts = anybind::detail::ts::array<ts_of<elem_t>>;
   static void validate_default(napi_env env, const std::vector<T>& value) {
     validate_sequence_default<elem_t>(env, value);
   }
@@ -1458,7 +1520,7 @@ struct type_caster<std::vector<T>> {
     uint32_t len = 0;
     check(env, napi_get_array_length(env, value, &len));
     std::vector<T> result;
-    result.reserve(len);
+    result.reserve(std::min<uint32_t>(len, 4096));
     for (uint32_t i = 0; i < len; ++i) {
       napi_value elem = nullptr;
       check(env, napi_get_element(env, value, i, &elem));
@@ -1494,12 +1556,12 @@ template <typename Node, size_t... I>
 struct ts_repeat_tuple<Node, std::index_sequence<I...>> {
   template <size_t>
   using always = Node;
-  using type = anybind::ts::tuple<always<I>...>;
+  using type = anybind::detail::ts::tuple<always<I>...>;
 };
 
 template <typename Node, size_t N, bool AsTuple = (N <= 16)>
 struct ts_fixed_array {
-  using type = anybind::ts::array<Node>;
+  using type = anybind::detail::ts::array<Node>;
 };
 
 template <typename Node, size_t N>
@@ -1514,6 +1576,19 @@ struct type_caster<std::array<T, N>> {
   static void validate_default(napi_env env, const std::array<T, N>& value) {
     validate_sequence_default<elem_t>(env, value);
   }
+  template <size_t... I>
+  static std::array<T, N> from_js_impl(napi_env env, napi_value value, std::index_sequence<I...>) {
+    auto read_elem = [&](size_t i) -> T {
+      napi_value elem = nullptr;
+      check(env, napi_get_element(env, value, static_cast<uint32_t>(i), &elem));
+      try {
+        return type_caster<elem_t>::from_js(env, elem);
+      } catch (const type_error& e) {
+        throw type_error("element " + std::to_string(i) + ": " + e.what());
+      }
+    };
+    return std::array<T, N>{read_elem(I)...};
+  }
   static std::array<T, N> from_js(napi_env env, napi_value value) {
     ANYBIND_DETAIL_NO_NESTED_VIEW(elem_t);
     bool is_arr = false;
@@ -1525,19 +1600,11 @@ struct type_caster<std::array<T, N>> {
       throw type_error("expected array of length " + std::to_string(N) + ", got array of length " +
                        std::to_string(len));
     }
-    std::array<T, N> result{};
-    if constexpr (N > 0) {
-      for (size_t i = 0; i < N; ++i) {
-        napi_value elem = nullptr;
-        check(env, napi_get_element(env, value, static_cast<uint32_t>(i), &elem));
-        try {
-          result[i] = type_caster<elem_t>::from_js(env, elem);
-        } catch (const type_error& e) {
-          throw type_error("element " + std::to_string(i) + ": " + e.what());
-        }
-      }
+    if constexpr (N == 0) {
+      return {};
+    } else {
+      return from_js_impl(env, value, std::make_index_sequence<N>{});
     }
-    return result;
   }
   template <typename Container>
   static napi_value to_js(napi_env env, Container&& value) {
@@ -1591,13 +1658,13 @@ struct ts_resolve {
 };
 
 template <typename In, typename Out>
-struct ts_resolve<anybind::ts::io<In, Out>, ts_dir::in> : ts_resolve<In, ts_dir::in> {};
+struct ts_resolve<anybind::detail::ts::io<In, Out>, ts_dir::in> : ts_resolve<In, ts_dir::in> {};
 
 template <typename In, typename Out>
-struct ts_resolve<anybind::ts::io<In, Out>, ts_dir::out> : ts_resolve<Out, ts_dir::out> {};
+struct ts_resolve<anybind::detail::ts::io<In, Out>, ts_dir::out> : ts_resolve<Out, ts_dir::out> {};
 
 template <typename T, ts_dir Dir>
-struct ts_resolve<anybind::ts::union_<T>, Dir> : ts_resolve<T, Dir> {};
+struct ts_resolve<anybind::detail::ts::union_<T>, Dir> : ts_resolve<T, Dir> {};
 
 template <typename Node, ts_dir Dir>
 using ts_resolve_t = typename ts_resolve<Node, Dir>::type;
@@ -1609,10 +1676,10 @@ using ts_resolve_t = typename ts_resolve<Node, Dir>::type;
  * does not count: declaring the parameter still asks the caller for a value.
  */
 template <typename Node>
-struct ts_accepts_undefined_impl : std::is_same<Node, anybind::ts::undefined> {};
+struct ts_accepts_undefined_impl : std::is_same<Node, anybind::detail::ts::undefined> {};
 
 template <typename... Ts>
-struct ts_accepts_undefined_impl<anybind::ts::union_<Ts...>>
+struct ts_accepts_undefined_impl<anybind::detail::ts::union_<Ts...>>
     : std::disjunction<ts_accepts_undefined_impl<ts_resolve_t<Ts, ts_dir::in>>...> {};
 
 template <typename Node>
@@ -1631,7 +1698,7 @@ inline constexpr uint32_t ts_kinds_v = ts_kinds<ts_resolve_t<Node, ts_dir::in>>:
 
 #define ANYBIND_DETAIL_TS_KINDS(node_type, kinds) \
   template <>                                     \
-  struct ts_kinds<anybind::ts::node_type> : std::integral_constant<uint32_t, (kinds)> {}
+  struct ts_kinds<anybind::detail::ts::node_type> : std::integral_constant<uint32_t, (kinds)> {}
 
 ANYBIND_DETAIL_TS_KINDS(boolean, js_kind::boolean);
 ANYBIND_DETAIL_TS_KINDS(number, js_kind::number);
@@ -1658,36 +1725,39 @@ ANYBIND_DETAIL_TS_KINDS(array_buffer, js_kind::object);
 #undef ANYBIND_DETAIL_TS_KINDS
 
 template <auto V>
-struct ts_kinds<anybind::ts::literal<V>>
+struct ts_kinds<anybind::detail::ts::literal<V>>
     : std::integral_constant<uint32_t,
                              std::is_same_v<std::decay_t<decltype(V)>, bool> ? js_kind::boolean
                              : std::is_integral_v<std::decay_t<decltype(V)>> ? js_kind::number
                                                                              : js_kind::string> {};
 
 template <typename T>
-struct ts_kinds<anybind::ts::array<T>> : std::integral_constant<uint32_t, js_kind::array> {};
+struct ts_kinds<anybind::detail::ts::array<T>> : std::integral_constant<uint32_t, js_kind::array> {
+};
 
 template <typename T>
-struct ts_kinds<anybind::ts::promise<T>> : std::integral_constant<uint32_t, js_kind::object> {};
+struct ts_kinds<anybind::detail::ts::promise<T>>
+    : std::integral_constant<uint32_t, js_kind::object> {};
 
 template <typename... Ts>
-struct ts_kinds<anybind::ts::tuple<Ts...>> : std::integral_constant<uint32_t, js_kind::array> {};
+struct ts_kinds<anybind::detail::ts::tuple<Ts...>>
+    : std::integral_constant<uint32_t, js_kind::array> {};
 
 // Objects and records: arrays are objects too (`anybind::object` accepts them).
 template <typename K, typename V>
-struct ts_kinds<anybind::ts::record<K, V>>
+struct ts_kinds<anybind::detail::ts::record<K, V>>
     : std::integral_constant<uint32_t, js_kind::object | js_kind::array> {};
 
 template <typename... Fields>
-struct ts_kinds<anybind::ts::object<Fields...>>
+struct ts_kinds<anybind::detail::ts::object<Fields...>>
     : std::integral_constant<uint32_t, js_kind::object | js_kind::array> {};
 
 template <typename R, typename... Args>
-struct ts_kinds<anybind::ts::function<R(Args...)>>
+struct ts_kinds<anybind::detail::ts::function<R(Args...)>>
     : std::integral_constant<uint32_t, js_kind::function> {};
 
 template <typename... Ts>
-struct ts_kinds<anybind::ts::union_<Ts...>>
+struct ts_kinds<anybind::detail::ts::union_<Ts...>>
     : std::integral_constant<uint32_t, (0u | ... | ts_kinds_v<Ts>)> {};
 
 /*
@@ -1700,10 +1770,10 @@ template <typename Node>
 struct ts_prec : std::integral_constant<int, 2> {};
 
 template <typename R, typename... Args>
-struct ts_prec<anybind::ts::function<R(Args...)>> : std::integral_constant<int, 0> {};
+struct ts_prec<anybind::detail::ts::function<R(Args...)>> : std::integral_constant<int, 0> {};
 
 template <typename... Ts>
-struct ts_prec<anybind::ts::union_<Ts...>>
+struct ts_prec<anybind::detail::ts::union_<Ts...>>
     : std::integral_constant<int, (sizeof...(Ts) > 1 ? 1 : 2)> {};
 
 /*
@@ -1813,11 +1883,13 @@ inline void ts_append_property_name(std::string& out, std::string_view name) {
  */
 inline bool ts_is_reserved_word(std::string_view s) {
   static constexpr std::string_view reserved[] = {
-      "break",  "case",     "catch",  "class",  "const",  "continue",   "debugger", "default",
-      "delete", "do",       "else",   "enum",   "export", "extends",    "false",    "finally",
-      "for",    "function", "if",     "import", "in",     "instanceof", "new",      "null",
-      "return", "super",    "switch", "this",   "throw",  "true",       "try",      "typeof",
-      "var",    "void",     "while",  "with"};
+      "arguments", "await",      "break",   "case",    "catch",      "class",     "const",
+      "continue",  "debugger",   "default", "delete",  "do",         "else",      "enum",
+      "eval",      "export",     "extends", "false",   "finally",    "for",       "function",
+      "if",        "implements", "import",  "in",      "instanceof", "interface", "let",
+      "new",       "null",       "package", "private", "protected",  "public",    "return",
+      "static",    "super",      "switch",  "this",    "throw",      "true",      "try",
+      "typeof",    "var",        "void",    "while",   "with",       "yield"};
   for (std::string_view word : reserved) {
     if (s == word) return true;
   }
@@ -1840,7 +1912,7 @@ void ts_write_wrapped(std::string& out, const ts_context& ctx) {
 
 #define ANYBIND_TS_PRIMITIVE(node_type, text)                \
   template <>                                                \
-  struct ts_serializer<anybind::ts::node_type> {             \
+  struct ts_serializer<anybind::detail::ts::node_type> {     \
     template <ts_dir>                                        \
     static void write(std::string& out, const ts_context&) { \
       out += text;                                           \
@@ -1874,7 +1946,7 @@ ANYBIND_TS_PRIMITIVE(array_buffer, "ArrayBuffer");
 #undef ANYBIND_TS_PRIMITIVE
 
 template <auto V>
-struct ts_serializer<anybind::ts::literal<V>> {
+struct ts_serializer<anybind::detail::ts::literal<V>> {
   template <ts_dir>
   static void write(std::string& out, const ts_context&) {
     using T = std::decay_t<decltype(V)>;
@@ -1887,13 +1959,13 @@ struct ts_serializer<anybind::ts::literal<V>> {
       const char* s = V;
       ts_append_quoted(out, s ? std::string_view(s) : std::string_view{});
     } else {
-      static_assert(sizeof(T) == 0, "anybind::ts::literal: unsupported literal type");
+      static_assert(sizeof(T) == 0, "anybind::detail::ts::literal: unsupported literal type");
     }
   }
 };
 
 template <typename T>
-struct ts_serializer<anybind::ts::array<T>> {
+struct ts_serializer<anybind::detail::ts::array<T>> {
   template <ts_dir Dir>
   static void write(std::string& out, const ts_context& ctx) {
     ts_write_wrapped<T, Dir, 2>(out, ctx);
@@ -1902,7 +1974,7 @@ struct ts_serializer<anybind::ts::array<T>> {
 };
 
 template <typename T>
-struct ts_serializer<anybind::ts::promise<T>> {
+struct ts_serializer<anybind::detail::ts::promise<T>> {
   template <ts_dir Dir>
   static void write(std::string& out, const ts_context& ctx) {
     out += "Promise<";
@@ -1912,7 +1984,7 @@ struct ts_serializer<anybind::ts::promise<T>> {
 };
 
 template <typename... Ts>
-struct ts_serializer<anybind::ts::tuple<Ts...>> {
+struct ts_serializer<anybind::detail::ts::tuple<Ts...>> {
   template <ts_dir Dir>
   static void write(std::string& out, [[maybe_unused]] const ts_context& ctx) {
     out += '[';
@@ -1942,14 +2014,14 @@ struct ts_union_collector {
 };
 
 template <ts_dir Dir, typename... Ts>
-struct ts_union_collector<anybind::ts::union_<Ts...>, Dir> {
+struct ts_union_collector<anybind::detail::ts::union_<Ts...>, Dir> {
   static void collect(std::vector<std::string>& parts, [[maybe_unused]] const ts_context& ctx) {
     (ts_union_collector<ts_resolve_t<Ts, Dir>, Dir>::collect(parts, ctx), ...);
   }
 };
 
 template <typename... Ts>
-struct ts_serializer<anybind::ts::union_<Ts...>> {
+struct ts_serializer<anybind::detail::ts::union_<Ts...>> {
   template <ts_dir Dir>
   static void write(std::string& out, [[maybe_unused]] const ts_context& ctx) {
     if constexpr (sizeof...(Ts) == 0) {
@@ -1971,7 +2043,7 @@ struct ts_serializer<anybind::ts::union_<Ts...>> {
 };
 
 template <typename K, typename V>
-struct ts_serializer<anybind::ts::record<K, V>> {
+struct ts_serializer<anybind::detail::ts::record<K, V>> {
   template <ts_dir Dir>
   static void write(std::string& out, const ts_context& ctx) {
     out += "Record<";
@@ -1983,7 +2055,7 @@ struct ts_serializer<anybind::ts::record<K, V>> {
 };
 
 template <typename... Fields>
-struct ts_serializer<anybind::ts::object<Fields...>> {
+struct ts_serializer<anybind::detail::ts::object<Fields...>> {
   template <ts_dir Dir>
   static void write(std::string& out, [[maybe_unused]] const ts_context& ctx) {
     if constexpr (sizeof...(Fields) == 0) {
@@ -2010,7 +2082,7 @@ template <typename T>
 struct is_ts_rest : std::false_type {};
 
 template <typename T>
-struct is_ts_rest<anybind::ts::rest<T>> : std::true_type {};
+struct is_ts_rest<anybind::detail::ts::rest<T>> : std::true_type {};
 
 template <typename T>
 struct ts_rest_elem {
@@ -2018,12 +2090,12 @@ struct ts_rest_elem {
 };
 
 template <typename T>
-struct ts_rest_elem<anybind::ts::rest<T>> {
+struct ts_rest_elem<anybind::detail::ts::rest<T>> {
   using type = T;
 };
 
 template <typename R, typename... Args>
-struct ts_serializer<anybind::ts::function<R(Args...)>> {
+struct ts_serializer<anybind::detail::ts::function<R(Args...)>> {
   /* Index of the first parameter from which every parameter accepts `undefined`. */
   static constexpr size_t first_omissible() {
     constexpr bool accepts[] = {ts_accepts_undefined_v<Args>..., false};
@@ -2066,7 +2138,7 @@ struct ts_serializer<anybind::ts::function<R(Args...)>> {
 };
 
 template <typename T>
-struct ts_serializer<anybind::ts::bound<T>> {
+struct ts_serializer<anybind::detail::ts::bound<T>> {
   template <ts_dir>
   static void write(std::string& out, const ts_context& ctx) {
     if (ctx.defer_bound) {
@@ -2173,7 +2245,7 @@ struct map_key {
 
 template <>
 struct map_key<std::string> {
-  using ts = anybind::ts::string;
+  using ts = anybind::detail::ts::string;
   static std::string from_name(std::string name) { return name; }
   static napi_value to_js(napi_env env, const std::string& key) {
     napi_value out = nullptr;
@@ -2188,7 +2260,7 @@ struct map_key<std::string> {
  */
 template <typename K>
 struct map_key<K, std::enable_if_t<integer_key_v<K>>> {
-  using ts = anybind::ts::number;
+  using ts = anybind::detail::ts::number;
 
   static K from_name(const std::string& name) {
     constexpr uint64_t max_safe = 9007199254740991ULL;
@@ -2294,7 +2366,7 @@ template <typename Map>
 struct map_caster {
   using map_t = Map;
   using V = typename Map::mapped_type;
-  using ts = anybind::ts::record<typename map_key<typename Map::key_type>::ts, ts_of<V>>;
+  using ts = anybind::detail::ts::record<typename map_key<typename Map::key_type>::ts, ts_of<V>>;
 
   static void validate_default(napi_env env, const Map& values) {
     if constexpr (has_default_validator<V>::value) {
@@ -2322,7 +2394,7 @@ struct type_caster<std::unordered_map<K, V, Hash, KeyEqual, Alloc>, std::enable_
 
 template <>
 struct type_caster<std::monostate> {
-  using ts = anybind::ts::null;
+  using ts = anybind::detail::ts::null;
   static std::monostate from_js(napi_env env, napi_value value) {
     expect_type(env, value, napi_null, "null");
     return std::monostate{};
@@ -2337,7 +2409,7 @@ struct type_caster<std::monostate> {
 template <typename... Ts>
 struct type_caster<std::variant<Ts...>> {
   using variant_t = std::variant<Ts...>;
-  using ts = anybind::ts::union_<ts_of<Ts>...>;
+  using ts = anybind::detail::ts::union_<ts_of<Ts>...>;
 
   static void validate_default(napi_env env, const variant_t& value) {
     if constexpr ((has_default_validator<Ts>::value || ...)) {
@@ -3024,7 +3096,7 @@ inline std::string describe_value(napi_env env, napi_value value) {
 
 template <typename E>
 struct type_caster<E, std::enable_if_t<std::is_enum_v<E>>> {
-  using ts = anybind::ts::bound<E>;
+  using ts = anybind::detail::ts::bound<E>;
   static constexpr uint32_t js_kinds = js_kind::number;
   using underlying = std::underlying_type_t<E>;
 
@@ -3060,8 +3132,10 @@ struct type_caster<E, std::enable_if_t<std::is_enum_v<E>>> {
 
   static void validate_default(napi_env env, E value) {
     const auto& info = info_for(env);
-    if (!info.enum_flags && !info.enum_values.count(static_cast<double>(value)))
-      throw type_error("expected a registered value of enum " + info.name);
+    if (!info.enum_flags && !info.enum_values.count(static_cast<double>(value))) {
+      throw std::runtime_error("anybind: default value for enum " + info.name +
+                               " is not a registered value");
+    }
   }
 
   static napi_value to_js(napi_env env, E value) {
@@ -3141,6 +3215,14 @@ template <typename C, typename R, typename... A>
 struct function_traits<R (C::*)(A...) noexcept> : function_traits<R (*)(A...)> {};
 template <typename C, typename R, typename... A>
 struct function_traits<R (C::*)(A...) const noexcept> : function_traits<R (C::*)(A...) const> {};
+template <typename C, typename R, typename... A>
+struct function_traits<R (C::*)(A...) &> : function_traits<R (*)(A...)> {};
+template <typename C, typename R, typename... A>
+struct function_traits<R (C::*)(A...) const&> : function_traits<R (C::*)(A...) const> {};
+template <typename C, typename R, typename... A>
+struct function_traits<R (C::*)(A...) & noexcept> : function_traits<R (*)(A...)> {};
+template <typename C, typename R, typename... A>
+struct function_traits<R (C::*)(A...) const & noexcept> : function_traits<R (C::*)(A...) const> {};
 
 template <typename List>
 struct type_list_split {
@@ -3721,7 +3803,7 @@ struct class_caster {
   static_assert(std::is_class_v<T>, "anybind: no type_caster is defined for this type");
 
   static constexpr bool bound_class = true;
-  using ts = anybind::ts::bound<T>;
+  using ts = anybind::detail::ts::bound<T>;
   static constexpr uint32_t js_kinds = js_kind::object;
 
   static instance_ref<T> from_js(napi_env env, napi_value value) {
@@ -3752,7 +3834,7 @@ template <typename T>
 struct type_caster<
     T*, std::enable_if_t<std::is_class_v<T> && is_bound_class_v<std::remove_const_t<T>>>> {
   using U = std::remove_const_t<T>;
-  using ts = anybind::ts::union_<anybind::ts::bound<U>, anybind::ts::null>;
+  using ts = anybind::detail::ts::union_<anybind::detail::ts::bound<U>, anybind::detail::ts::null>;
   static constexpr uint32_t js_kinds = js_kind::object | js_kind::null;
 
   static T* from_js(napi_env env, napi_value value) {
@@ -3950,7 +4032,9 @@ struct property_accessors {
       using A = typename setter_traits::template arg_type<0>;
       storage_t<A> stored = [&] {
         try {
-          return type_caster<intrinsic_t<A>>::from_js(env, value);
+          auto converted = type_caster<intrinsic_t<A>>::from_js(env, value);
+          if constexpr (mutable_class_reference_v<A>) (void)converted.mutable_value();
+          return converted;
         } catch (const type_error& e) {
           throw type_error(name + ": " + e.what());
         }
@@ -4181,6 +4265,10 @@ struct overload_set {
           return self;
         }
       }
+      auto* set = static_cast<overload_set*>(callback_data(env, info));
+      if (set->overloads.empty()) {
+        throw type_error(set->name.substr(4) + ": Illegal constructor");
+      }
       return invoke_overloads(env, info);
     });
   }
@@ -4335,8 +4423,8 @@ std::string ts_parameters(type_list<A...>, [[maybe_unused]] const SlotsTuple& sl
       if constexpr (ts_accepts_undefined_v<ts_of<ParamT>>) {
         ts_write_wrapped<ts_of<ParamT>, ts_dir::in, 0>(s, ctx);
       } else {
-        ts_write_wrapped<anybind::ts::union_<ts_of<ParamT>, anybind::ts::undefined>, ts_dir::in, 0>(
-            s, ctx);
+        ts_write_wrapped<anybind::detail::ts::union_<ts_of<ParamT>, anybind::detail::ts::undefined>,
+                         ts_dir::in, 0>(s, ctx);
       }
     } else {
       s += ": ";
@@ -4388,9 +4476,6 @@ napi_value to_js_value(napi_env env, T&& v) {
 
 }  // namespace detail
 
-/** TypeScript type descriptor for C++ type `T`. */
-using detail::ts_of;
-
 /**
  * Per-environment instance of `T`: default-constructed on first use in `env`
  * and destroyed when that environment shuts down (e.g. when a worker thread
@@ -4408,6 +4493,8 @@ using detail::ts_of;
  */
 template <typename T>
 T& env_data(napi_env env) {
+  static_assert(std::is_same_v<T, detail::intrinsic_t<T>>,
+                "anybind::env_data<T>: T must be an unqualified object type");
   static_assert(std::is_default_constructible_v<T>,
                 "anybind::env_data<T>: T must be default-constructible");
   return detail::type_registry::get(env).user_data<T>();
@@ -4749,8 +4836,8 @@ class persistent_reference {
  */
 template <typename T = value>
 class ref {
-  static_assert(std::is_base_of_v<value, T>,
-                "anybind::ref<T>: T must be anybind::value, object, or function");
+  static_assert(std::is_base_of_v<value, T> && std::is_same_v<T, detail::intrinsic_t<T>>,
+                "anybind::ref<T>: T must be unqualified anybind::value, object, or function");
 
  public:
   ref() noexcept = default;
@@ -4881,12 +4968,11 @@ struct struct_ts;
 
 template <typename... Fields, bool HasDefaults>
 struct struct_ts<std::tuple<Fields...>, HasDefaults> {
-  using in_obj =
-      anybind::ts::object<anybind::ts::field<Fields::name, ts_of<typename Fields::value_type>,
-                                             Fields::is_optional || HasDefaults>...>;
-  using out_obj = anybind::ts::object<
-      anybind::ts::field<Fields::name, ts_of<typename Fields::value_type>, Fields::is_optional>...>;
-  using type = std::conditional_t<HasDefaults, anybind::ts::io<in_obj, out_obj>, out_obj>;
+  using in_obj = anybind::detail::ts::object<anybind::detail::ts::field<
+      Fields::name, ts_of<typename Fields::value_type>, Fields::is_optional || HasDefaults>...>;
+  using out_obj = anybind::detail::ts::object<anybind::detail::ts::field<
+      Fields::name, ts_of<typename Fields::value_type>, Fields::is_optional>...>;
+  using type = std::conditional_t<HasDefaults, anybind::detail::ts::io<in_obj, out_obj>, out_obj>;
 };
 
 template <typename T>
@@ -4900,8 +4986,8 @@ struct type_caster<T, std::enable_if_t<anybind::struct_traits<T>::is_specialized
     try {
       const auto& member = value.*(field.ptr);
       validate_native_default<intrinsic_t<decltype(member)>>(env, member);
-    } catch (const type_error& e) {
-      throw type_error(std::string("property '") + Field::name + "': " + e.what());
+    } catch (const std::runtime_error& e) {
+      throw std::runtime_error(std::string("property '") + Field::name + "': " + e.what());
     }
   }
 
@@ -4925,8 +5011,19 @@ struct type_caster<T, std::enable_if_t<anybind::struct_traits<T>::is_specialized
     check(env, napi_typeof(env, js_val, &val_type));
     // Inherited properties count (e.g. getters on a class prototype), except
     // the built-ins every object inherits, such as `constructor` or `toString`.
-    const bool missing =
-        val_type == napi_undefined || (!own && inherited_from_object_prototype(env, obj, js_key));
+    bool missing = false;
+    if constexpr (std::is_same_v<ValT, anybind::value>) {
+      if (own) {
+        missing = false;
+      } else {
+        bool has = false;
+        check(env, napi_has_property(env, obj, js_key, &has));
+        missing = !has || inherited_from_object_prototype(env, obj, js_key);
+      }
+    } else {
+      missing =
+          val_type == napi_undefined || (!own && inherited_from_object_prototype(env, obj, js_key));
+    }
     if (missing) {
       if constexpr (traits_t::has_defaults) {
         // Keep the C++ default member initializer from `T out{}`.
@@ -4994,7 +5091,7 @@ struct type_caster<T, std::enable_if_t<anybind::struct_traits<T>::is_specialized
 
 template <>
 struct type_caster<anybind::value> {
-  using ts = anybind::ts::unknown;
+  using ts = anybind::detail::ts::unknown;
   static anybind::value from_js(napi_env env, napi_value v) { return anybind::value(env, v); }
   static napi_value to_js(napi_env env, const anybind::value& v) {
     if (!v || v.env() != env) {
@@ -5006,7 +5103,7 @@ struct type_caster<anybind::value> {
 
 template <>
 struct type_caster<anybind::object> {
-  using ts = anybind::ts::record<anybind::ts::string, anybind::ts::unknown>;
+  using ts = anybind::detail::ts::record<anybind::detail::ts::string, anybind::detail::ts::unknown>;
   static anybind::object from_js(napi_env env, napi_value v) {
     expect_type(env, v, napi_object, "object");
     return anybind::object(env, v);
@@ -5021,9 +5118,10 @@ struct type_caster<anybind::object> {
 
 template <>
 struct type_caster<anybind::function> {
-  using ts = anybind::ts::io<
-      anybind::ts::function<anybind::ts::unknown(anybind::ts::rest<anybind::ts::never>)>,
-      anybind::ts::function<anybind::ts::unknown(anybind::ts::rest<anybind::ts::unknown>)>>;
+  using ts = anybind::detail::ts::io<anybind::detail::ts::function<anybind::detail::ts::unknown(
+                                         anybind::detail::ts::rest<anybind::detail::ts::never>)>,
+                                     anybind::detail::ts::function<anybind::detail::ts::unknown(
+                                         anybind::detail::ts::rest<anybind::detail::ts::unknown>)>>;
   static anybind::function from_js(napi_env env, napi_value v) {
     expect_type(env, v, napi_function, "function");
     return anybind::function(env, v);
@@ -5135,7 +5233,7 @@ struct type_caster<std::function<R(Args...)>> {
                 "anybind::value/object/function directly or use anybind::ref<T>");
 
   using fn_t = std::function<R(Args...)>;
-  using ts = anybind::ts::function<ts_of<R>(ts_of<Args>...)>;
+  using ts = anybind::detail::ts::function<ts_of<R>(ts_of<Args>...)>;
 
   static fn_t from_js(napi_env env, napi_value value) {
     expect_type(env, value, napi_function, "function");
@@ -5342,7 +5440,7 @@ anybind::async_task<R> make_async_task(std::string name, Fn&& fn) {
 
 template <typename R>
 struct type_caster<anybind::async_task<R>> {
-  using ts = anybind::ts::promise<ts_of<R>>;
+  using ts = anybind::detail::ts::promise<ts_of<R>>;
 
   static anybind::async_task<R> from_js(napi_env, napi_value) {
     static_assert(always_false_v<R>,
@@ -5918,7 +6016,7 @@ namespace detail {
 template <typename R, typename... Args>
 struct type_caster<anybind::threadsafe_function<R(Args...)>> {
   using fn_t = anybind::threadsafe_function<R(Args...)>;
-  using ts = anybind::ts::function<ts_of<R>(ts_of<Args>...)>;
+  using ts = anybind::detail::ts::function<ts_of<R>(ts_of<Args>...)>;
 
   static fn_t from_js(napi_env env, napi_value value) {
     expect_type(env, value, napi_function, "function");
@@ -5941,6 +6039,11 @@ class module_ {
   module_(napi_env env, napi_value exports)
       : env_(env), exports_(exports), registry_(&detail::type_registry::get(env)) {}
 
+  module_(const module_&) = delete;
+  module_& operator=(const module_&) = delete;
+  module_(module_&&) = delete;
+  module_& operator=(module_&&) = delete;
+
   /**
    * Binds a free function, function pointer or (capturing) lambda. Binding
    * several callables under the same name creates overloads: a call runs the
@@ -5949,6 +6052,9 @@ class module_ {
    */
   template <typename Func, typename... Extra>
   module_& def(const char* name, Func&& f, Extra&&... extra) {
+    if constexpr (std::is_pointer_v<std::remove_reference_t<Func>>) {
+      if (!f) throw std::invalid_argument("anybind: null function pointer");
+    }
     return add_function(name,
                         make_function<void>(std::forward<Func>(f), std::forward<Extra>(extra)...));
   }
@@ -5956,6 +6062,9 @@ class module_ {
   /** Binds a documented function: the doc becomes the JSDoc summary of this overload. */
   template <typename Func, typename... Extra>
   module_& def(const char* name, Func&& f, doc summary, Extra&&... extra) {
+    if constexpr (std::is_pointer_v<std::remove_reference_t<Func>>) {
+      if (!f) throw std::invalid_argument("anybind: null function pointer");
+    }
     auto record = make_function<void>(std::forward<Func>(f), std::forward<Extra>(extra)...);
     detail::jsdoc_prepend_summary(record->jsdoc, summary.text);
     return add_function(name, std::move(record));
@@ -5974,7 +6083,8 @@ class module_ {
   friend class enum_;
 
   module_& add_function(const char* name, std::unique_ptr<detail::overload_base> record) {
-    const std::string export_name = name ? name : "";
+    if (!name) throw std::invalid_argument("anybind: export name cannot be null");
+    const std::string export_name = name;
     check_export_name(export_name);
     auto it = std::find_if(entries_.begin(), entries_.end(),
                            [&](const export_entry& e) { return e.name == export_name; });
@@ -6233,9 +6343,11 @@ class module_ {
     constructors->name = std::string("new ") + name;
     std::string jsdoc;
     detail::jsdoc_prepend_summary(jsdoc, summary);
-    class_binding binding{
-        {{{record->signature, record->jsdoc}}, constructors.get()}, {}, std::move(jsdoc)};
-    constructors->add(std::move(record));
+    class_binding binding{{{}, constructors.get()}, {}, std::move(jsdoc)};
+    if (record) {
+      binding.constructors.signatures.push_back({record->signature, record->jsdoc});
+      constructors->add(std::move(record));
+    }
     napi_value ctor = nullptr;
     detail::check(env_,
                   napi_define_class(env_, name, NAPI_AUTO_LENGTH, detail::overload_set::construct,
@@ -6499,7 +6611,11 @@ class module_ {
         detail::append_jsdoc(out, "", cls->jsdoc);
         out += e.local.empty() ? "export class " + e.name : "declare class " + e.local;
         out += heritage + " {\n";
-        append_signatures(out, "  ", "  constructor", cls->constructors);
+        if (cls->constructors.signatures.empty()) {
+          out += "  protected constructor();\n";
+        } else {
+          append_signatures(out, "  ", "  constructor", cls->constructors);
+        }
         for (const auto& member : cls->members) {
           std::string name;
           detail::ts_append_property_name(name, member.name);
@@ -6587,12 +6703,24 @@ class class_ {
                 "anybind::class_: holder must be unique_ptr<T> or shared_ptr<T>");
   static_assert(std::is_class_v<T> && std::is_same_v<T, detail::intrinsic_t<T>>,
                 "anybind::class_<T>: T must be an unqualified class type");
+  static_assert(detail::is_bound_class_v<T>,
+                "anybind::class_<T>: T already has a specialized type_caster (e.g. "
+                "ANYBIND_STRUCT or built-in type)");
 
  public:
   class_(module_& m, const char* name) : class_(m, name, init<>{}) {}
 
   /** Binds a documented class: the doc becomes the class declaration's JSDoc comment. */
   class_(module_& m, const char* name, doc summary) : class_(m, name, summary, init<>{}) {}
+
+  /** Binds a class that cannot be constructed directly from JavaScript (e.g. abstract base). */
+  class_(module_& m, const char* name, no_init_t) : class_(m, name, doc(nullptr), no_init) {}
+
+  /** Binds a documented class that cannot be constructed directly from JavaScript. */
+  class_(module_& m, const char* name, doc summary, no_init_t)
+      : module_ref_(m),
+        index_(m.add_class(name, detail::type_id<T>(), std::is_same_v<Holder, std::shared_ptr<T>>,
+                           nullptr, summary.text)) {}
 
   /**
    * Binds the first constructor, optionally followed by an `anybind::doc` for it and one arg
@@ -6636,20 +6764,22 @@ class class_ {
    * read-only instances.
    */
   template <typename Method, typename... Extra>
-  class_& def(const char* name, Method method, Extra&&... extra) {
-    return def(name, method, doc(nullptr), std::forward<Extra>(extra)...);
+  class_& def(const char* name, Method&& method, Extra&&... extra) {
+    return def(name, std::forward<Method>(method), doc(nullptr), std::forward<Extra>(extra)...);
   }
 
   /** Binds a documented method: the doc becomes the JSDoc summary of this overload. */
   template <typename Method, typename... Extra>
-  class_& def(const char* name, Method method, doc summary, Extra&&... extra) {
-    static_assert(!std::is_member_object_pointer_v<Method>,
+  class_& def(const char* name, Method&& method, doc summary, Extra&&... extra) {
+    using M = std::remove_reference_t<Method>;
+    static_assert(!std::is_member_object_pointer_v<M>,
                   "anybind::class_::def: expected a member function or a callable taking the "
                   "instance first");
-    if constexpr (std::is_member_function_pointer_v<Method> || std::is_pointer_v<Method>) {
+    if constexpr (std::is_member_function_pointer_v<M> || std::is_pointer_v<M>) {
       if (!method) throw std::invalid_argument("anybind: null method pointer");
     }
-    auto record = module_ref_.make_function<T>(method, std::forward<Extra>(extra)...);
+    auto record =
+        module_ref_.make_function<T>(std::forward<Method>(method), std::forward<Extra>(extra)...);
     detail::jsdoc_prepend_summary(record->jsdoc, summary.text);
     module_ref_.add_method(index_, name, std::move(record));
     return *this;
@@ -6686,13 +6816,13 @@ class class_ {
   template <typename Getter, typename Policy = return_value_policy::automatic_t,
             detail::enable_if_policy_t<Policy> = 0>
   class_& def_property_readonly(const char* name, Getter getter, Policy policy = {}) {
-    return def_property_readonly(name, getter, doc(nullptr), policy);
+    return def_property_readonly(name, std::move(getter), doc(nullptr), policy);
   }
 
   template <typename Getter, typename Policy = return_value_policy::automatic_t,
             detail::enable_if_policy_t<Policy> = 0>
   class_& def_property_readonly(const char* name, Getter getter, doc summary, Policy policy = {}) {
-    module_ref_.add_property<T>(index_, name, getter, nullptr, policy, summary.text);
+    module_ref_.add_property<T>(index_, name, std::move(getter), nullptr, policy, summary.text);
     return *this;
   }
 
@@ -6703,7 +6833,7 @@ class class_ {
   template <typename Getter, typename Setter, typename Policy = return_value_policy::automatic_t,
             detail::enable_if_policy_t<Policy> = 0>
   class_& def_property(const char* name, Getter getter, Setter setter, Policy policy = {}) {
-    return def_property(name, getter, setter, doc(nullptr), policy);
+    return def_property(name, std::move(getter), std::move(setter), doc(nullptr), policy);
   }
 
   template <typename Getter, typename Setter, typename Policy = return_value_policy::automatic_t,
@@ -6712,7 +6842,8 @@ class class_ {
                        Policy policy = {}) {
     static_assert(!std::is_same_v<Setter, decltype(nullptr)>,
                   "anybind::class_::def_property: expected a setter");
-    module_ref_.add_property<T>(index_, name, getter, setter, policy, summary.text);
+    module_ref_.add_property<T>(index_, name, std::move(getter), std::move(setter), policy,
+                                summary.text);
     return *this;
   }
 
@@ -6793,6 +6924,8 @@ inline napi_value init_module(napi_env env, napi_value exports, void (*init)(mod
 }  // namespace detail
 }  // namespace anybind
 
+#undef ANYBIND_DETAIL_NO_NESTED_VIEW
+
 /**
  * Defines the entry point of an anybind extension.
  *
@@ -6809,173 +6942,173 @@ inline napi_value init_module(napi_env env, napi_value exports, void (*init)(mod
 
 /* === Plain struct registration macros (1 to 32 fields, MSVC-safe) === */
 
-#define ANYBIND_PP_EXPAND(x) x
-#define ANYBIND_PP_CAT_IMPL(a, b) a##b
-#define ANYBIND_PP_CAT(a, b) ANYBIND_PP_CAT_IMPL(a, b)
+#define ANYBIND_DETAIL_PP_EXPAND(x) x
+#define ANYBIND_DETAIL_PP_CAT_IMPL(a, b) a##b
+#define ANYBIND_DETAIL_PP_CAT(a, b) ANYBIND_DETAIL_PP_CAT_IMPL(a, b)
 
-#define ANYBIND_PP_NARGS_IMPL(p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, \
-                              p16, p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28,  \
-                              p29, p30, p31, p32, n, ...)                                       \
+#define ANYBIND_DETAIL_PP_NARGS_IMPL(p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, \
+                                     p15, p16, p17, p18, p19, p20, p21, p22, p23, p24, p25, p26,  \
+                                     p27, p28, p29, p30, p31, p32, n, ...)                        \
   n
-#define ANYBIND_PP_NARGS(...)                                                                      \
-  ANYBIND_PP_EXPAND(ANYBIND_PP_NARGS_IMPL(__VA_ARGS__, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, \
-                                          21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, \
-                                          6, 5, 4, 3, 2, 1, 0))
+#define ANYBIND_DETAIL_PP_NARGS(...)                                                               \
+  ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_NARGS_IMPL(                                           \
+      __VA_ARGS__, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, \
+      12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0))
 
-#define ANYBIND_PP_MAP_1(fn, c, x) fn(c, x)
-#define ANYBIND_PP_MAP_2(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_1(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_3(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_2(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_4(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_3(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_5(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_4(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_6(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_5(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_7(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_6(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_8(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_7(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_9(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_8(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_10(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_9(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_11(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_10(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_12(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_11(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_13(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_12(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_14(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_13(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_15(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_14(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_16(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_15(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_17(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_16(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_18(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_17(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_19(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_18(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_20(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_19(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_21(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_20(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_22(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_21(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_23(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_22(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_24(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_23(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_25(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_24(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_26(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_25(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_27(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_26(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_28(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_27(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_29(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_28(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_30(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_29(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_31(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_30(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_32(fn, c, x, ...) \
-  fn(c, x) ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_31(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_1(fn, c, x) fn(c, x)
+#define ANYBIND_DETAIL_PP_MAP_2(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_1(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_3(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_2(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_4(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_3(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_5(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_4(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_6(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_5(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_7(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_6(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_8(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_7(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_9(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_8(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_10(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_9(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_11(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_10(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_12(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_11(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_13(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_12(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_14(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_13(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_15(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_14(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_16(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_15(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_17(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_16(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_18(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_17(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_19(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_18(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_20(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_19(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_21(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_20(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_22(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_21(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_23(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_22(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_24(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_23(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_25(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_24(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_26(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_25(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_27(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_26(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_28(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_27(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_29(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_28(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_30(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_29(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_31(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_30(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_32(fn, c, x, ...) \
+  fn(c, x) ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_31(fn, c, __VA_ARGS__))
 
-#define ANYBIND_PP_MAP_COMMA_1(fn, c, x) fn(c, x)
-#define ANYBIND_PP_MAP_COMMA_2(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_1(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_3(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_2(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_4(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_3(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_5(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_4(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_6(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_5(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_7(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_6(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_8(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_7(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_9(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_8(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_10(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_9(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_11(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_10(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_12(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_11(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_13(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_12(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_14(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_13(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_15(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_14(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_16(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_15(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_17(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_16(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_18(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_17(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_19(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_18(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_20(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_19(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_21(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_20(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_22(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_21(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_23(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_22(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_24(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_23(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_25(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_24(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_26(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_25(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_27(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_26(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_28(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_27(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_29(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_28(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_30(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_29(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_31(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_30(fn, c, __VA_ARGS__))
-#define ANYBIND_PP_MAP_COMMA_32(fn, c, x, ...) \
-  fn(c, x), ANYBIND_PP_EXPAND(ANYBIND_PP_MAP_COMMA_31(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_1(fn, c, x) fn(c, x)
+#define ANYBIND_DETAIL_PP_MAP_COMMA_2(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_1(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_3(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_2(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_4(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_3(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_5(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_4(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_6(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_5(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_7(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_6(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_8(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_7(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_9(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_8(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_10(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_9(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_11(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_10(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_12(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_11(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_13(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_12(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_14(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_13(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_15(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_14(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_16(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_15(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_17(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_16(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_18(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_17(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_19(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_18(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_20(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_19(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_21(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_20(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_22(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_21(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_23(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_22(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_24(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_23(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_25(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_24(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_26(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_25(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_27(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_26(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_28(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_27(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_29(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_28(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_30(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_29(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_31(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_30(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA_32(fn, c, x, ...) \
+  fn(c, x), ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_MAP_COMMA_31(fn, c, __VA_ARGS__))
 
-#define ANYBIND_PP_MAP(fn, c, ...) \
-  ANYBIND_PP_EXPAND(               \
-      ANYBIND_PP_CAT(ANYBIND_PP_MAP_, ANYBIND_PP_NARGS(__VA_ARGS__))(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP(fn, c, ...)         \
+  ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_CAT( \
+      ANYBIND_DETAIL_PP_MAP_, ANYBIND_DETAIL_PP_NARGS(__VA_ARGS__))(fn, c, __VA_ARGS__))
 
-#define ANYBIND_PP_MAP_COMMA(fn, c, ...) \
-  ANYBIND_PP_EXPAND(                     \
-      ANYBIND_PP_CAT(ANYBIND_PP_MAP_COMMA_, ANYBIND_PP_NARGS(__VA_ARGS__))(fn, c, __VA_ARGS__))
+#define ANYBIND_DETAIL_PP_MAP_COMMA(fn, c, ...)   \
+  ANYBIND_DETAIL_PP_EXPAND(ANYBIND_DETAIL_PP_CAT( \
+      ANYBIND_DETAIL_PP_MAP_COMMA_, ANYBIND_DETAIL_PP_NARGS(__VA_ARGS__))(fn, c, __VA_ARGS__))
 
 #define ANYBIND_DETAIL_STRUCT_NAME(Type, field) \
-  static constexpr char anybind_name_##field[] = #field;
+  static constexpr char anybind_name##field[] = #field;
 #define ANYBIND_DETAIL_STRUCT_ENTRY(Type, field) \
-  ::anybind::make_field<anybind_name_##field>(&Type::field)
+  ::anybind::make_field<anybind_name##field>(&Type::field)
 
-#define ANYBIND_DETAIL_DEFINE_STRUCT(Type, HasDefaults, ...)                     \
-  namespace anybind {                                                            \
-  template <>                                                                    \
-  struct struct_traits<Type> {                                                   \
-    static constexpr bool is_specialized = true;                                 \
-    static constexpr bool has_defaults = (HasDefaults);                          \
-    ANYBIND_PP_MAP(ANYBIND_DETAIL_STRUCT_NAME, Type, __VA_ARGS__)                \
-    static constexpr auto fields() noexcept {                                    \
-      return std::make_tuple(                                                    \
-          ANYBIND_PP_MAP_COMMA(ANYBIND_DETAIL_STRUCT_ENTRY, Type, __VA_ARGS__)); \
-    }                                                                            \
-  };                                                                             \
-  } /* namespace anybind */                                                      \
+#define ANYBIND_DETAIL_DEFINE_STRUCT(Type, HasDefaults, ...)                            \
+  namespace anybind {                                                                   \
+  template <>                                                                           \
+  struct struct_traits<Type> {                                                          \
+    static constexpr bool is_specialized = true;                                        \
+    static constexpr bool has_defaults = (HasDefaults);                                 \
+    ANYBIND_DETAIL_PP_MAP(ANYBIND_DETAIL_STRUCT_NAME, Type, __VA_ARGS__)                \
+    static constexpr auto fields() noexcept {                                           \
+      return ::std::make_tuple(                                                         \
+          ANYBIND_DETAIL_PP_MAP_COMMA(ANYBIND_DETAIL_STRUCT_ENTRY, Type, __VA_ARGS__)); \
+    }                                                                                   \
+  };                                                                                    \
+  } /* namespace anybind */                                                             \
   static_assert(true, "")
 
 /**

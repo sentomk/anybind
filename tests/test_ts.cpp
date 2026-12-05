@@ -1,5 +1,5 @@
 /*
- * Tests for structured TypeScript type descriptors (`anybind::ts`) and the
+ * Tests for structured TypeScript type descriptors (`anybind::detail::ts`) and the
  * runtime serializer, including nested types and asymmetric in/out types.
  */
 #include <anybind/anybind.h>
@@ -26,8 +26,9 @@ namespace detail {
 
 template <>
 struct type_caster<BigIntLike> {
-  using ts = anybind::ts::io<anybind::ts::union_<anybind::ts::number, anybind::ts::bigint>,
-                             anybind::ts::bigint>;
+  using ts = anybind::detail::ts::io<
+      anybind::detail::ts::union_<anybind::detail::ts::number, anybind::detail::ts::bigint>,
+      anybind::detail::ts::bigint>;
   static BigIntLike from_js(napi_env, napi_value) { return {}; }
   static napi_value to_js(napi_env env, BigIntLike) {
     napi_value u;
@@ -38,7 +39,7 @@ struct type_caster<BigIntLike> {
 
 template <>
 struct type_caster<BigIntList> {
-  using ts = anybind::ts::array<ts_of<BigIntLike>>;
+  using ts = anybind::detail::ts::array<ts_of<BigIntLike>>;
   static BigIntList from_js(napi_env, napi_value) { return {}; }
   static napi_value to_js(napi_env env, BigIntList) {
     napi_value u;
@@ -49,7 +50,7 @@ struct type_caster<BigIntList> {
 
 template <>
 struct type_caster<CallbackLike> {
-  using ts = anybind::ts::function<ts_of<BigIntLike>(ts_of<BigIntLike>)>;
+  using ts = anybind::detail::ts::function<ts_of<BigIntLike>(ts_of<BigIntLike>)>;
   static CallbackLike from_js(napi_env, napi_value) { return {}; }
   static napi_value to_js(napi_env env, CallbackLike) {
     napi_value u;
@@ -62,11 +63,11 @@ struct type_caster<CallbackLike> {
 }  // namespace anybind
 
 static std::string run_checks() {
-  namespace ts = anybind::ts;
-  using anybind::ts_of;
+  namespace ts = anybind::detail::ts;
   using anybind::detail::ts_context;
   using anybind::detail::ts_dir;
   using anybind::detail::ts_format;
+  using anybind::detail::ts_of;
 
   std::string failures;
   auto expect = [&](const char* label, const std::string& actual, const std::string& expected) {

@@ -17,7 +17,7 @@ namespace anybind::detail {
 
 template <>
 struct type_caster<Ghost> {
-  using ts = anybind::ts::bound<Ghost>;
+  using ts = anybind::detail::ts::bound<Ghost>;
   static Ghost from_js(napi_env, napi_value) { return {}; }
   static napi_value to_js(napi_env env, Ghost) {
     napi_value u = nullptr;
