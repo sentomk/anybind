@@ -99,6 +99,21 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  # Release build on Linux (GCC -O3) to catch optimization-only warnings before merge.
+  release:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: cmake -S . -B build -DANYBIND_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release
+      - run: node --test tests/basic.test.mjs
+
   # Exercise the contributor toolchain and check declarations with current and
   # oldest supported TypeScript lines.
   dts:
@@ -225,7 +240,18 @@ jobs:
   pr-gate:
     name: PR Gate
     needs:
-      [changes, lint, docs, test, dts, cxx20, sanitizers, runtimes, package]
+      [
+        changes,
+        lint,
+        docs,
+        test,
+        release,
+        dts,
+        cxx20,
+        sanitizers,
+        runtimes,
+        package,
+      ]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -242,7 +268,7 @@ jobs:
             const mustSucceed = new Set(["changes", "lint"]);
             if (docsChanged) mustSucceed.add("docs");
             if (codeChanged) {
-              for (const j of ["test", "dts", "cxx20", "sanitizers", "runtimes", "package"]) {
+              for (const j of ["test", "release", "dts", "cxx20", "sanitizers", "runtimes", "package"]) {
                 mustSucceed.add(j);
               }
             }
