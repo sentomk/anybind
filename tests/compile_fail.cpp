@@ -9,7 +9,14 @@
  * 13 and 14: returning a JS handle from `anybind::async` and taking an
  * `anybind::async_task` as a parameter. Cases 15 and 16: passing a non-owning
  * view through `anybind::threadsafe_function` and returning one to JS. Case 17:
- * a `typed_array` of `bool`, which no typed array holds.
+ * a `typed_array` of `bool`, which no typed array holds. Case 18:
+ * `value::as<const std::string&>()` (dangling reference to non-class type).
+ * Case 19: default value on a mutable bound-class reference parameter (`T&`).
+ * Case 20: `return_value_policy::move` on a `const T&`. Cases 21 and 22:
+ * returning a `std::string_view` or nested `bytes_view` from `anybind::async`.
+ * Cases 23 and 24: passing a raw pointer or returning `std::function` through
+ * `anybind::threadsafe_function`. Cases 25 and 26: returning nested scoped JS
+ * handles or a non-owning binary view from a `std::function` callback.
  * Case 0 is the control: the same bindings with owning std::string compile.
  * Built on demand by tests/compile_fail.test.mjs (targets are EXCLUDE_FROM_ALL).
  */
@@ -93,7 +100,28 @@ ANYBIND_MODULE(compile_fail, m) {
   m.def("f", [] { return anybind::threadsafe_function<void(int)>{}; });
 #elif ANYBIND_CF_CASE == 17
   m.def("f", [](anybind::typed_array<bool> v) { return v.size(); });
+#elif ANYBIND_CF_CASE == 18
+  m.def("f", [](anybind::value v) { return v.as<const std::string&>().size(); });
+#elif ANYBIND_CF_CASE == 19
+  anybind::class_<Bound>(m, "Bound");
+  m.def("f", [](Bound&) {}, anybind::arg("b") = Bound{});
+#elif ANYBIND_CF_CASE == 20
+  anybind::class_<Bound>(m, "Bound");
+  m.def("f", [](const Bound& b) -> const Bound& { return b; }, anybind::return_value_policy::move);
+#elif ANYBIND_CF_CASE == 21
+  m.def("f", [] { return anybind::async([]() -> std::string_view { return "hi"; }); });
+#elif ANYBIND_CF_CASE == 22
+  m.def("f",
+        [] { return anybind::async([]() -> std::vector<anybind::bytes_view> { return {}; }); });
+#elif ANYBIND_CF_CASE == 23
+  m.def("f", [](anybind::threadsafe_function<void(Bound*)>) {});
+#elif ANYBIND_CF_CASE == 24
+  m.def("f", [](anybind::threadsafe_function<std::function<void()>()>) {});
+#elif ANYBIND_CF_CASE == 25
+  m.def("f", [](std::function<std::vector<anybind::value>()>) {});
+#elif ANYBIND_CF_CASE == 26
+  m.def("f", [](std::function<anybind::bytes_view()>) {});
 #else
-#error "ANYBIND_CF_CASE must be 0..17"
+#error "ANYBIND_CF_CASE must be 0..26"
 #endif
 }

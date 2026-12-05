@@ -34,6 +34,12 @@ static_assert(caster_kinds<int64_t>::value == (k::number | k::bigint));
 static_assert(caster_kinds<anybind::bigint<int64_t>>::value == (k::number | k::bigint));
 static_assert(caster_kinds<const std::string&>::value == k::string);
 static_assert(caster_kinds<std::optional<int>>::value == (k::number | k::undefined));
+static_assert(caster_kinds<std::optional<int64_t>>::value ==
+              (k::number | k::bigint | k::undefined));
+static_assert(caster_kinds<const std::optional<int64_t>&>::value ==
+              (k::number | k::bigint | k::undefined));
+static_assert(caster_kinds<std::variant<int64_t, std::string>>::value ==
+              (k::number | k::bigint | k::string));
 static_assert(caster_kinds<std::vector<int>>::value == k::array);
 static_assert(caster_kinds<Size>::value == (k::object | k::array));
 static_assert(caster_kinds<std::map<std::string, int>>::value == (k::object | k::array));
@@ -88,9 +94,27 @@ ANYBIND_MODULE(test_overloads, m) {
       [](const Size& s, const std::string& label) { return label + ":" + std::to_string(s.h); },
       "size"_a, "label"_a);
 
-  // Plain 64-bit integers also accept bigint arguments when overloaded.
+  // Plain 64-bit integers also accept bigint arguments when overloaded,
+  // including when wrapped in std::optional or std::variant.
   m.def("wide", [](int64_t v) { return "int64:" + std::to_string(v); }, "v"_a);
   m.def("wide", [](const std::string& s) { return "string:" + s; }, "s"_a);
+
+  m.def(
+      "wideOpt",
+      [](std::optional<int64_t> v) {
+        return v ? "opt:" + std::to_string(*v) : std::string("opt:none");
+      },
+      "v"_a);
+  m.def("wideOpt", [](anybind::value) { return std::string("fallback"); }, "v"_a);
+
+  m.def(
+      "wideVar",
+      [](const std::variant<int64_t, std::string>& v) {
+        if (const auto* n = std::get_if<int64_t>(&v)) return "var:" + std::to_string(*n);
+        return "var:" + std::get<std::string>(v);
+      },
+      "v"_a);
+  m.def("wideVar", [](anybind::value) { return std::string("fallback"); }, "v"_a);
 
   // Overloads under an export name that needs an alias in the .d.ts.
   m.def("delete", [](int x) { return x; }, "x"_a);

@@ -47,6 +47,12 @@ ANYBIND_MODULE(test_handles, m) {
       "b"_a);
   m.def("makeNull", [env] { return anybind::value::null(env); });
   m.def("makeGreetingValue", [env] { return anybind::value::from(env, "hi"); });
+  m.def("makeEmptyViewValue", [env] { return anybind::value::from(env, std::string_view{}); });
+  m.def("makeEmptyKeyObject", [env] {
+    auto obj = anybind::object::create(env);
+    obj.set(std::string_view{}, 99);
+    return obj.get<int>(std::string_view{});
+  });
   m.def("returnEmptyValue", [] { return anybind::value{}; });
 
   // `object` creation and property manipulation.

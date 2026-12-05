@@ -671,6 +671,18 @@ inline constexpr const char* read_only_message =
 /* Formats a double exactly as JS `String(d)` does, for error messages. */
 inline std::string format_number(napi_env env, double d);
 
+/* Resolves a registered class/enum type ID to its JS export name for error messages. */
+inline std::string resolve_env_bound_name(napi_env env, const void* id);
+
+/* Clears any pending JS exception left by a failed diagnostic helper call. */
+inline void clear_pending_exception(napi_env env) noexcept {
+  bool pending = false;
+  if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+    napi_value ignored = nullptr;
+    napi_get_and_clear_last_exception(env, &ignored);
+  }
+}
+
 inline void expect_type(napi_env env, napi_value value, napi_valuetype expected,
                         std::string_view ts_name) {
   napi_valuetype actual;
@@ -790,6 +802,13 @@ struct type_caster<T, std::enable_if_t<std::is_arithmetic_v<T> && !std::is_same_
     } else if constexpr (std::is_integral_v<T> && std::is_unsigned_v<T>) {
       check(env, napi_create_uint32(env, static_cast<uint32_t>(value), &result));
     } else {
+      if constexpr (static_cast<long double>(std::numeric_limits<T>::max()) >
+                    static_cast<long double>(std::numeric_limits<double>::max())) {
+        if (std::isfinite(value) &&
+            std::fabs(value) > static_cast<T>(std::numeric_limits<double>::max())) {
+          throw std::range_error("anybind: floating-point value is outside the range of JS number");
+        }
+      }
       check(env, napi_create_double(env, static_cast<double>(value), &result));
     }
     return result;
@@ -931,6 +950,7 @@ struct caster_storage<
     type r;
     r.owned = std::make_shared<T>(std::move(v));
     r.ptr = r.owned.get();
+    r.read_only = true;
     return r;
   }
   static const T& unwrap(const type& v) noexcept { return *v.ptr; }
@@ -1084,7 +1104,7 @@ struct type_caster<std::u16string_view> {
   }
 };
 
-inline size_t typedarray_element_size(napi_typedarray_type type) noexcept {
+inline size_t typedarray_element_size(napi_typedarray_type type) {
   switch (type) {
     case napi_int8_array:
     case napi_uint8_array:
@@ -1092,13 +1112,20 @@ inline size_t typedarray_element_size(napi_typedarray_type type) noexcept {
       return 1;
     case napi_int16_array:
     case napi_uint16_array:
+#ifdef NODE_API_HAS_FLOAT16_ARRAY
+    case napi_float16_array:
+#endif
       return 2;
     case napi_int32_array:
     case napi_uint32_array:
     case napi_float32_array:
       return 4;
+    case napi_float64_array:
+    case napi_bigint64_array:
+    case napi_biguint64_array:
+      return 8;
     default:
-      return 8;  // Float64Array, BigInt64Array and BigUint64Array.
+      throw type_error("unsupported TypedArray type");
   }
 }
 
@@ -1289,25 +1316,46 @@ Rep chrono_count_from_ms(napi_env env, double ms) {
                            std::chrono::duration<double, std::milli>(ms))
                            .count();
   if constexpr (std::is_floating_point_v<Rep>) {
+    if (!std::isfinite(count)) throw fail("milliseconds in range of " + period_name<Period>());
+    if constexpr (static_cast<long double>(std::numeric_limits<Rep>::max()) <
+                  static_cast<long double>(std::numeric_limits<double>::max())) {
+      const double max = static_cast<double>(std::numeric_limits<Rep>::max());
+      if (std::fabs(count) > max) {
+        const double max_ms = std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(
+                                  std::chrono::duration<double, Period>(max))
+                                  .count();
+        throw fail("milliseconds between " + format_number(env, -max_ms) + " and " +
+                   format_number(env, max_ms));
+      }
+    }
     return static_cast<Rep>(count);
   } else {
-    const double whole = std::round(count);
-    const bool exact =
-        std::abs(count - whole) <= std::abs(count) * 4 * std::numeric_limits<double>::epsilon();
     // 2^63 and 2^64 are exact doubles; every whole double below them fits.
     constexpr double limit = std::is_signed_v<Rep>
                                  ? -static_cast<double>(std::numeric_limits<Rep>::min())
                                  : static_cast<double>(std::numeric_limits<Rep>::max()) + 1.0;
+    const double whole = std::round(count);
     const bool fits =
-        std::is_signed_v<Rep> ? whole >= -limit && whole < limit : whole >= 0 && whole < limit;
-    if (!exact) throw fail("milliseconds that are a whole number of " + period_name<Period>());
+        std::isfinite(count) &&
+        (std::is_signed_v<Rep> ? whole >= -limit && whole < limit : whole >= 0 && whole < limit);
     if (!fits) {
+      const double min_ms =
+          std::is_signed_v<Rep>
+              ? std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(
+                    std::chrono::duration<double, Period>(
+                        static_cast<double>(std::numeric_limits<Rep>::min())))
+                    .count()
+              : 0.0;
       const double max_ms = std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(
-                                std::chrono::duration<double, Period>(limit))
+                                std::chrono::duration<double, Period>(
+                                    static_cast<double>(std::numeric_limits<Rep>::max())))
                                 .count();
-      throw fail("milliseconds between " + format_number(env, std::is_signed_v<Rep> ? -max_ms : 0) +
-                 " and " + format_number(env, max_ms));
+      throw fail("milliseconds between " + format_number(env, min_ms) + " and " +
+                 format_number(env, max_ms));
     }
+    const double tol = std::min(std::abs(count) * 4 * std::numeric_limits<double>::epsilon(), 1e-6);
+    const bool exact = std::abs(count - whole) <= tol;
+    if (!exact) throw fail("milliseconds that are a whole number of " + period_name<Period>());
     return static_cast<Rep>(whole);
   }
 }
@@ -2150,19 +2198,24 @@ struct map_key<K, std::enable_if_t<integer_key_v<K>>> {
     bool ok = digits > 0 && digits <= 16 && (digits == 1 || name[first] != '0');
     uint64_t magnitude = 0;
     for (size_t i = first; ok && i < name.size(); ++i) {
-      ok = name[i] >= '0' && name[i] <= '9';
+      if (name[i] < '0' || name[i] > '9') {
+        ok = false;
+        break;
+      }
       magnitude = magnitude * 10 + static_cast<uint64_t>(name[i] - '0');
     }
     ok = ok && magnitude <= max_safe && !(negative && magnitude == 0);
-    if constexpr (std::is_signed_v<K>) {
-      const int64_t number =
-          negative ? -static_cast<int64_t>(magnitude) : static_cast<int64_t>(magnitude);
-      if (ok && number >= static_cast<int64_t>(std::numeric_limits<K>::min()) &&
-          number <= static_cast<int64_t>(std::numeric_limits<K>::max()))
-        return static_cast<K>(number);
-    } else {
-      if (ok && !negative && magnitude <= static_cast<uint64_t>(std::numeric_limits<K>::max()))
-        return static_cast<K>(magnitude);
+    if (ok) {
+      if constexpr (std::is_signed_v<K>) {
+        const int64_t number =
+            negative ? -static_cast<int64_t>(magnitude) : static_cast<int64_t>(magnitude);
+        if (number >= static_cast<int64_t>(std::numeric_limits<K>::min()) &&
+            number <= static_cast<int64_t>(std::numeric_limits<K>::max()))
+          return static_cast<K>(number);
+      } else {
+        if (!negative && magnitude <= static_cast<uint64_t>(std::numeric_limits<K>::max()))
+          return static_cast<K>(magnitude);
+      }
     }
     // The property name, already in the message, shows what was received.
     const int64_t safe = static_cast<int64_t>(max_safe);
@@ -2313,7 +2366,12 @@ struct type_caster<std::variant<Ts...>> {
     std::optional<variant_t> out;
     (void)(try_alternative<I>(env, value, out) || ...);
     if (!out.has_value()) {
-      throw expected_error(env, value, ts_format<ts>(ts_dir::in));
+      ts_context ctx{};
+      ctx.resolve_bound = [](void* data, const void* id) {
+        return resolve_env_bound_name(static_cast<napi_env>(data), id);
+      };
+      ctx.user_data = env;
+      throw expected_error(env, value, ts_format<ts>(ts_dir::in, ctx));
     }
     return std::move(*out);
   }
@@ -2477,6 +2535,11 @@ class instance_cache {
 
   /* A base can be declared after instances already exist. Rekey without allocating. */
   void reindex(napi_env env, const type_info& branch) noexcept {
+    bool pending = false;
+    napi_value saved_exc = nullptr;
+    if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+      if (napi_get_and_clear_last_exception(env, &saved_exc) != napi_ok) saved_exc = nullptr;
+    }
     for (auto it = views_.begin(); it != views_.end();) {
       auto pos = it++;
       auto& view = *pos->second;
@@ -2496,6 +2559,7 @@ class instance_cache {
       node.key() = key;
       view.position = views_.insert(std::move(node));
     }
+    if (saved_exc != nullptr) napi_throw(env, saved_exc);
   }
 
   std::shared_ptr<instance_holder> owner(const type_info& type, const void* pointer) const {
@@ -2605,10 +2669,11 @@ class type_registry {
   static type_registry& get(napi_env env) {
     void* raw = nullptr;
     check(env, napi_get_instance_data(env, &raw));
-    auto& owned = owned_registries();
+    auto& table = owned_registries();
     if (raw != nullptr) {
-      auto it = owned.find(env);
-      if (it != owned.end() && it->second == raw) return *it->second;
+      std::lock_guard<std::mutex> lock(table.mutex);
+      auto it = table.owned.find(env);
+      if (it != table.owned.end() && it->second == raw) return *it->second;
       throw std::runtime_error(
           "anybind: this addon's Node-API instance data was replaced by "
           "napi_set_instance_data(), which anybind reserves; store per-environment "
@@ -2616,10 +2681,17 @@ class type_registry {
     }
 
     auto reg = std::make_unique<type_registry>();
-    owned[env] = reg.get();
+    {
+      std::lock_guard<std::mutex> lock(table.mutex);
+      table.owned[env] = reg.get();
+    }
     napi_status status = napi_set_instance_data(env, reg.get(), &type_registry::finalize, nullptr);
     if (status != napi_ok) {
-      owned.erase(env);
+      {
+        std::lock_guard<std::mutex> lock(table.mutex);
+        auto it = table.owned.find(env);
+        if (it != table.owned.end() && it->second == reg.get()) table.owned.erase(it);
+      }
       check(env, status);
     }
     return *reg.release();
@@ -2628,9 +2700,14 @@ class type_registry {
   static type_registry* try_get(napi_env env) noexcept {
     void* raw = nullptr;
     if (napi_get_instance_data(env, &raw) != napi_ok || raw == nullptr) return nullptr;
-    auto& owned = owned_registries();
-    auto it = owned.find(env);
-    return it != owned.end() && it->second == raw ? it->second : nullptr;
+    try {
+      auto& table = owned_registries();
+      std::lock_guard<std::mutex> lock(table.mutex);
+      auto it = table.owned.find(env);
+      return it != table.owned.end() && it->second == raw ? it->second : nullptr;
+    } catch (...) {
+      return nullptr;
+    }
   }
 
   /* Per-environment user state backing `anybind::env_data<T>()`. */
@@ -2774,13 +2851,19 @@ class type_registry {
   }
 
  private:
+  struct registry_table {
+    std::mutex mutex;
+    std::unordered_map<napi_env, type_registry*> owned;
+  };
+
   /*
-   * Registries this module created, per environment. Every environment runs on
-   * a single JS thread, so a thread-local map needs no locking.
+   * Registries this module created, per environment. Process-wide and immortal so
+   * environment teardown on another thread or during shutdown never touches a
+   * destroyed thread-local map.
    */
-  static std::unordered_map<napi_env, type_registry*>& owned_registries() noexcept {
-    thread_local std::unordered_map<napi_env, type_registry*> owned;
-    return owned;
+  static registry_table& owned_registries() {
+    static auto* table = new registry_table();
+    return *table;
   }
 
   void cleanup(napi_env env) noexcept {
@@ -2800,9 +2883,13 @@ class type_registry {
 
   static void finalize(napi_env env, void* data, void*) noexcept {
     auto* reg = static_cast<type_registry*>(data);
-    auto& owned = owned_registries();
-    auto it = owned.find(env);
-    if (it != owned.end() && it->second == reg) owned.erase(it);
+    try {
+      auto& table = owned_registries();
+      std::lock_guard<std::mutex> lock(table.mutex);
+      auto it = table.owned.find(env);
+      if (it != table.owned.end() && it->second == reg) table.owned.erase(it);
+    } catch (...) {
+    }
     reg->cleanup(env);
     delete reg;
   }
@@ -2813,6 +2900,12 @@ class type_registry {
   std::unordered_map<const void*, std::unique_ptr<type_info>> types_;
   std::vector<std::pair<const void*, std::unique_ptr<void, void (*)(void*)>>> user_data_;
 };
+
+inline std::string resolve_env_bound_name(napi_env env, const void* id) {
+  const type_registry* reg = type_registry::try_get(env);
+  const type_info* info = reg ? reg->find(id) : nullptr;
+  return info ? info->name : std::string("unknown");
+}
 
 inline std::string format_number(napi_env env, double d) {
   napi_value number = nullptr;
@@ -2825,6 +2918,7 @@ inline std::string format_number(napi_env env, double d) {
       return std::string(buf, len);
     }
   }
+  clear_pending_exception(env);
   return std::to_string(d);
 }
 
@@ -2840,6 +2934,10 @@ inline const char* typedarray_name(napi_typedarray_type type) noexcept {
       return "Int16Array";
     case napi_uint16_array:
       return "Uint16Array";
+#ifdef NODE_API_HAS_FLOAT16_ARRAY
+    case napi_float16_array:
+      return "Float16Array";
+#endif
     case napi_int32_array:
       return "Int32Array";
     case napi_uint32_array:
@@ -2908,6 +3006,7 @@ inline std::string describe_value(napi_env env, napi_value value) {
           len + 1 < sizeof buf) {
         return std::string(buf, len) + "n";
       }
+      clear_pending_exception(env);
       return "bigint";
     }
     case napi_string:
@@ -3167,10 +3266,9 @@ bool arithmetic_value_fits(V v) {
     }
   } else if constexpr (std::is_integral_v<T>) {
     // Floating-point value into an integer: must be integral and in [lo, hi).
-    const double d = static_cast<double>(v);
-    const double hi = std::ldexp(1.0, LT::digits);
-    const double lo = std::is_signed_v<T> ? -hi : 0.0;
-    return d >= lo && d < hi && std::trunc(d) == d;
+    const V hi = std::ldexp(V{1}, LT::digits);
+    const V lo = std::is_signed_v<T> ? -hi : V{0};
+    return v >= lo && v < hi && std::trunc(v) == v;
   } else if constexpr (std::is_integral_v<V>) {
     // Integer into a floating-point type: must be exactly representable.
     // Every integer with at most LT::digits significant bits is exact.
@@ -3214,6 +3312,10 @@ template <typename A, typename V>
 arg_slot<storage_t<A>> make_arg_slot(arg_v<V>&& a) {
   using T = intrinsic_t<A>;
   using S = storage_t<A>;
+  static_assert(!(std::is_lvalue_reference_v<A> && !std::is_const_v<std::remove_reference_t<A>> &&
+                  is_bound_class_v<T>),
+                "anybind::arg: a mutable bound-class reference parameter (T&) cannot have a "
+                "default value");
   static_assert(std::is_convertible_v<V&&, T>,
                 "anybind::arg: default value is not convertible to the parameter type");
   check_default_value<T>(a.name, a.value);
@@ -3227,6 +3329,10 @@ template <typename A, typename V>
 arg_slot<storage_t<A>> make_arg_slot(const arg_v<V>& a) {
   using T = intrinsic_t<A>;
   using S = storage_t<A>;
+  static_assert(!(std::is_lvalue_reference_v<A> && !std::is_const_v<std::remove_reference_t<A>> &&
+                  is_bound_class_v<T>),
+                "anybind::arg: a mutable bound-class reference parameter (T&) cannot have a "
+                "default value");
   static_assert(std::is_convertible_v<const V&, T>,
                 "anybind::arg: default value is not convertible to the parameter type");
   check_default_value<T>(a.name, a.value);
@@ -3294,8 +3400,9 @@ inline napi_value make_js_error(napi_env env, const js_error& e) noexcept {
   if (status != napi_ok) return nullptr;
   auto set = [&](const char* key, const std::string& text) {
     napi_value str = nullptr;
-    if (napi_create_string_utf8(env, text.c_str(), text.size(), &str) == napi_ok) {
-      napi_set_named_property(env, err, key, str);
+    if (napi_create_string_utf8(env, text.c_str(), text.size(), &str) != napi_ok ||
+        napi_set_named_property(env, err, key, str) != napi_ok) {
+      clear_pending_exception(env);
     }
   };
   if (!e.name().empty() && e.name() != "Error" && e.name() != "TypeError" &&
@@ -3337,6 +3444,13 @@ inline constexpr bool mutable_class_reference_v =
 /* Handle and callback conversions return the requested C++ type directly. */
 template <typename T>
 T cast_from_js(napi_env env, napi_value value) {
+  static_assert(!contains_view_v<T>,
+                "anybind: cannot convert a JS value into a std::string_view (or container holding "
+                "one) without owning storage; use std::string (or std::u16string) instead");
+  static_assert(!std::is_reference_v<T> ||
+                    (std::is_lvalue_reference_v<T> && is_bound_class_v<intrinsic_t<T>>),
+                "anybind: cannot convert a JS value to a reference of a non-class type; convert "
+                "by value instead");
   if constexpr (mutable_class_reference_v<T>) {
     return type_caster<intrinsic_t<T>>::from_js(env, value).mutable_value();
   } else {
@@ -3396,11 +3510,24 @@ decltype(auto) forward_arg(S& stored) {
  * one (when it accepts more than its TS type says), else derived from its `ts`.
  */
 template <typename T, typename = void>
-struct caster_kinds : std::integral_constant<uint32_t, ts_kinds_v<ts_of<T>>> {};
+struct caster_kinds_impl : std::integral_constant<uint32_t, ts_kinds_v<ts_of<T>>> {};
 
 template <typename T>
-struct caster_kinds<T, std::void_t<decltype(type_caster<intrinsic_t<T>>::js_kinds)>>
-    : std::integral_constant<uint32_t, type_caster<intrinsic_t<T>>::js_kinds> {};
+struct caster_kinds_impl<T, std::void_t<decltype(type_caster<T>::js_kinds)>>
+    : std::integral_constant<uint32_t, type_caster<T>::js_kinds> {};
+
+template <typename T>
+struct caster_kinds_impl<std::optional<T>>
+    : std::integral_constant<uint32_t,
+                             caster_kinds_impl<intrinsic_t<T>>::value | js_kind::undefined> {};
+
+template <typename... Ts>
+struct caster_kinds_impl<std::variant<Ts...>>
+    : std::integral_constant<uint32_t,
+                             (uint32_t{0} | ... | caster_kinds_impl<intrinsic_t<Ts>>::value)> {};
+
+template <typename T>
+struct caster_kinds : caster_kinds_impl<intrinsic_t<T>> {};
 
 /* The kind of a JS value; never runs user code (no getters, no proxy traps). */
 inline uint32_t js_kind_of(napi_env env, napi_value value) {
@@ -3728,8 +3855,14 @@ napi_value convert_return(napi_env env, napi_value parent, R&& value) {
       }
       return wrap_instance(env, info, own_instance(std::move(transfer), info.shared_holder));
     } else if constexpr (std::is_same_v<Policy, P::copy_t>) {
+      static_assert(std::is_copy_constructible_v<T>,
+                    "anybind: return_value_policy::copy requires a copy-constructible type");
       return wrap_fresh_instance(env, std::make_unique<T>(*ptr));
     } else if constexpr (std::is_same_v<Policy, P::move_t>) {
+      static_assert(!std::is_const_v<Target>,
+                    "anybind: return_value_policy::move cannot move from a const object");
+      static_assert(std::is_move_constructible_v<T>,
+                    "anybind: return_value_policy::move requires a move-constructible type");
       return wrap_fresh_instance(env, std::make_unique<T>(std::move(*ptr)));
     } else {
       static_assert(std::is_same_v<Policy, P::reference_t> ||
@@ -4246,7 +4379,7 @@ napi_value to_js_value(napi_env env, T&& v) {
     return out;
   } else if constexpr (std::is_same_v<D, std::string_view>) {
     napi_value out = nullptr;
-    check(env, napi_create_string_utf8(env, v.data(), v.size(), &out));
+    check(env, napi_create_string_utf8(env, v.empty() ? "" : v.data(), v.size(), &out));
     return out;
   } else {
     return type_caster<intrinsic_t<T>>::to_js(env, std::forward<T>(v));
@@ -4451,7 +4584,8 @@ class object : public value {
  private:
   static napi_value make_key(napi_env env, std::string_view key) {
     napi_value js_key = nullptr;
-    detail::check(env, napi_create_string_utf8(env, key.data(), key.size(), &js_key));
+    detail::check(env,
+                  napi_create_string_utf8(env, key.empty() ? "" : key.data(), key.size(), &js_key));
     return js_key;
   }
 };
@@ -4574,6 +4708,9 @@ class persistent_reference {
 
   napi_env env() const noexcept { return pool_ ? pool_->env : nullptr; }
   napi_ref raw() const noexcept { return raw_; }
+  void check_thread() const noexcept {
+    if (pool_) pool_->check_thread();
+  }
 
   void reset() noexcept {
     if (!pool_) return;
@@ -4650,6 +4787,7 @@ class ref {
    */
   std::optional<T> get() const {
     if (!*this) return std::nullopt;
+    state_.check_thread();
     napi_value val = nullptr;
     detail::check(env(), napi_get_reference_value(env(), raw(), &val));
     if (val == nullptr) return std::nullopt;
@@ -4659,6 +4797,7 @@ class ref {
   /** Increments the reference count and returns the new count. */
   uint32_t ref_count_inc() {
     require_ref();
+    state_.check_thread();
     uint32_t count = 0;
     detail::check(env(), napi_reference_ref(env(), raw(), &count));
     return count;
@@ -4667,6 +4806,7 @@ class ref {
   /** Decrements the reference count and returns the new count. */
   uint32_t ref_count_dec() {
     require_ref();
+    state_.check_thread();
     uint32_t count = 0;
     detail::check(env(), napi_reference_unref(env(), raw(), &count));
     return count;
@@ -4897,6 +5037,77 @@ struct type_caster<anybind::function> {
 };
 
 /*
+ * Recursive type-property check across containers, optionals, variants and
+ * `ANYBIND_STRUCT` fields, used to reject non-owning views, scoped JS handles,
+ * raw pointers and JS-thread-affine callbacks across scope or thread boundaries.
+ */
+template <template <typename> class Pred, typename T, typename SFINAE = void>
+struct any_nested_matches : Pred<intrinsic_t<T>> {};
+
+template <template <typename> class Pred, typename T>
+struct any_nested_matches<Pred, std::optional<T>> : any_nested_matches<Pred, intrinsic_t<T>> {};
+
+template <template <typename> class Pred, typename T, typename Alloc>
+struct any_nested_matches<Pred, std::vector<T, Alloc>> : any_nested_matches<Pred, intrinsic_t<T>> {
+};
+
+template <template <typename> class Pred, typename T, size_t N>
+struct any_nested_matches<Pred, std::array<T, N>> : any_nested_matches<Pred, intrinsic_t<T>> {};
+
+template <template <typename> class Pred, typename K, typename V, typename Compare, typename Alloc>
+struct any_nested_matches<Pred, std::map<K, V, Compare, Alloc>>
+    : std::disjunction<any_nested_matches<Pred, intrinsic_t<K>>,
+                       any_nested_matches<Pred, intrinsic_t<V>>> {};
+
+template <template <typename> class Pred, typename K, typename V, typename Hash, typename KeyEqual,
+          typename Alloc>
+struct any_nested_matches<Pred, std::unordered_map<K, V, Hash, KeyEqual, Alloc>>
+    : std::disjunction<any_nested_matches<Pred, intrinsic_t<K>>,
+                       any_nested_matches<Pred, intrinsic_t<V>>> {};
+
+template <template <typename> class Pred, typename... Ts>
+struct any_nested_matches<Pred, std::variant<Ts...>>
+    : std::disjunction<any_nested_matches<Pred, intrinsic_t<Ts>>...> {};
+
+template <template <typename> class Pred, typename FieldsTuple>
+struct any_struct_field_matches;
+
+template <template <typename> class Pred, typename... Fields>
+struct any_struct_field_matches<Pred, std::tuple<Fields...>>
+    : std::disjunction<any_nested_matches<Pred, intrinsic_t<typename Fields::member_type>>...> {};
+
+template <template <typename> class Pred, typename T>
+struct any_nested_matches<Pred, T, std::enable_if_t<anybind::struct_traits<T>::is_specialized>>
+    : any_struct_field_matches<Pred, decltype(anybind::struct_traits<T>::fields())> {};
+
+template <template <typename> class Pred, typename T>
+inline constexpr bool any_nested_matches_v = any_nested_matches<Pred, intrinsic_t<T>>::value;
+
+template <typename T>
+struct is_string_view_pred : std::bool_constant<std::is_same_v<T, std::string_view> ||
+                                                std::is_same_v<T, std::u16string_view>> {};
+
+template <typename T>
+struct is_binary_view_pred : std::false_type {};
+template <typename Byte>
+struct is_binary_view_pred<anybind::basic_bytes_view<Byte>> : std::true_type {};
+template <typename Byte>
+struct is_binary_view_pred<anybind::basic_array_buffer<Byte>> : std::true_type {};
+template <typename T>
+struct is_binary_view_pred<anybind::typed_array<T>> : std::true_type {};
+
+template <typename T>
+struct is_js_handle_pred : std::bool_constant<std::is_base_of_v<anybind::value, T>> {};
+
+template <typename T>
+struct is_std_function_pred : std::false_type {};
+template <typename Sig>
+struct is_std_function_pred<std::function<Sig>> : std::true_type {};
+
+template <typename T>
+struct is_raw_pointer_pred : std::is_pointer<T> {};
+
+/*
  * `std::function<R(Args...)>` <-> JS function.
  *
  * JS -> C++: the returned `std::function` calls the JS function with converted
@@ -4914,6 +5125,14 @@ struct type_caster<std::function<R(Args...)>> {
   static_assert(!std::is_reference_v<R>,
                 "anybind: std::function callbacks must return by value, not by reference");
   ANYBIND_DETAIL_NO_NESTED_VIEW(intrinsic_t<R>);
+  static_assert(!any_nested_matches_v<is_binary_view_pred, R>,
+                "anybind: std::function callbacks cannot return non-owning binary views (the "
+                "callback's JS handle scope closes on return); return anybind::bytes instead");
+  static_assert(std::is_base_of_v<anybind::value, intrinsic_t<R>> ||
+                    !any_nested_matches_v<is_js_handle_pred, R>,
+                "anybind: std::function callbacks cannot return containers or structs holding "
+                "scoped JS handles (the callback's handle scope closes on return); return "
+                "anybind::value/object/function directly or use anybind::ref<T>");
 
   using fn_t = std::function<R(Args...)>;
   using ts = anybind::ts::function<ts_of<R>(ts_of<Args>...)>;
@@ -4921,9 +5140,7 @@ struct type_caster<std::function<R(Args...)>> {
   static fn_t from_js(napi_env env, napi_value value) {
     expect_type(env, value, napi_function, "function");
     auto target = std::make_shared<anybind::ref<anybind::function>>(anybind::function(env, value));
-    return [env, target](Args... args) -> R {
-      return call_js(env, *target, std::forward<Args>(args)...);
-    };
+    return [target](Args... args) -> R { return call_js(*target, std::forward<Args>(args)...); };
   }
 
   static napi_value to_js(napi_env env, const fn_t& f) {
@@ -4943,23 +5160,47 @@ struct type_caster<std::function<R(Args...)>> {
     ~scope_guard() { napi_close_handle_scope(env, scope); }
   };
 
+  struct escapable_scope_guard {
+    napi_env env;
+    napi_escapable_handle_scope scope;
+    ~escapable_scope_guard() { napi_close_escapable_handle_scope(env, scope); }
+  };
+
   template <typename... CallArgs>
-  static R call_js(napi_env env, const anybind::ref<anybind::function>& target,
-                   CallArgs&&... args) {
-    // A fresh scope keeps handles from piling up when C++ calls back in a loop.
-    napi_handle_scope scope = nullptr;
-    check(env, napi_open_handle_scope(env, &scope));
-    scope_guard guard{env, scope};
-    std::optional<anybind::function> fn = target.get();
-    if (!fn) throw std::runtime_error("anybind: callback is no longer available");
-    anybind::value result = fn->call(std::forward<CallArgs>(args)...);
-    if constexpr (std::is_void_v<R>) {
-      (void)result;
-    } else {
+  static R call_js(const anybind::ref<anybind::function>& target, CallArgs&&... args) {
+    napi_env env = target.env();
+    if (!env) throw std::runtime_error("anybind: callback is no longer available");
+    if constexpr (std::is_base_of_v<anybind::value, intrinsic_t<R>>) {
+      napi_escapable_handle_scope scope = nullptr;
+      check(env, napi_open_escapable_handle_scope(env, &scope));
+      escapable_scope_guard guard{env, scope};
+      std::optional<anybind::function> fn = target.get();
+      if (!fn) throw std::runtime_error("anybind: callback is no longer available");
+      anybind::value result = fn->call(std::forward<CallArgs>(args)...);
       try {
-        return cast_from_js<R>(env, result.raw());
+        R checked = cast_from_js<R>(env, result.raw());
+        napi_value escaped = nullptr;
+        check(env, napi_escape_handle(env, scope, checked.raw(), &escaped));
+        return intrinsic_t<R>(env, escaped);
       } catch (const type_error& e) {
         throw type_error(std::string("callback return value: ") + e.what());
+      }
+    } else {
+      // A fresh scope keeps handles from piling up when C++ calls back in a loop.
+      napi_handle_scope scope = nullptr;
+      check(env, napi_open_handle_scope(env, &scope));
+      scope_guard guard{env, scope};
+      std::optional<anybind::function> fn = target.get();
+      if (!fn) throw std::runtime_error("anybind: callback is no longer available");
+      anybind::value result = fn->call(std::forward<CallArgs>(args)...);
+      if constexpr (std::is_void_v<R>) {
+        (void)result;
+      } else {
+        try {
+          return cast_from_js<R>(env, result.raw());
+        } catch (const type_error& e) {
+          throw type_error(std::string("callback return value: ") + e.what());
+        }
       }
     }
   }
@@ -5055,12 +5296,18 @@ class async_task {
   static_assert(std::is_void_v<R> ||
                     (!std::is_reference_v<R> && !std::is_const_v<R> && !std::is_volatile_v<R>),
                 "anybind::async_task<R>: R must be void or an unqualified value type");
-  static_assert(std::is_void_v<R> || !std::is_pointer_v<R>,
+  static_assert(std::is_void_v<R> || !detail::any_nested_matches_v<detail::is_raw_pointer_pred, R>,
                 "anybind::async_task<R>: return a value, std::unique_ptr<T>, or "
                 "std::shared_ptr<T> instead of a raw pointer");
-  static_assert(std::is_void_v<R> || !std::is_base_of_v<value, R>,
+  static_assert(std::is_void_v<R> || !detail::any_nested_matches_v<detail::is_js_handle_pred, R>,
                 "anybind::async_task<R>: worker tasks run off the JS thread and cannot return "
                 "JS handles");
+  static_assert(std::is_void_v<R> ||
+                    (!detail::any_nested_matches_v<detail::is_string_view_pred, R> &&
+                     !detail::any_nested_matches_v<detail::is_binary_view_pred, R>),
+                "anybind::async_task<R>: worker tasks cannot return non-owning views "
+                "(std::string_view, bytes_view, typed_array); return owning types like "
+                "std::string or anybind::bytes instead");
 
  public:
   async_task() noexcept = default;
@@ -5106,12 +5353,7 @@ struct type_caster<anybind::async_task<R>> {
   static napi_value to_js(napi_env env, anybind::async_task<R>&& value) {
     if (!value) throw std::runtime_error("anybind: cannot return an empty async_task");
 
-    napi_deferred deferred = nullptr;
-    napi_value promise = nullptr;
-    check(env, napi_create_promise(env, &deferred, &promise));
-
     auto state = std::make_unique<async_work_state<R>>();
-    state->deferred = deferred;
     state->task = std::move(value.task_);
 
     napi_value resource_name = nullptr;
@@ -5120,10 +5362,25 @@ struct type_caster<anybind::async_task<R>> {
 
     check(env, napi_create_async_work(env, nullptr, resource_name, &execute, &complete, state.get(),
                                       &state->work));
+
+    napi_deferred deferred = nullptr;
+    napi_value promise = nullptr;
+    const napi_status promise_status = napi_create_promise(env, &deferred, &promise);
+    if (promise_status != napi_ok) {
+      napi_delete_async_work(env, state->work);
+      state->work = nullptr;
+      check(env, promise_status);
+    }
+    state->deferred = deferred;
+
     const napi_status status = napi_queue_async_work(env, state->work);
     if (status != napi_ok) {
       napi_delete_async_work(env, state->work);
       state->work = nullptr;
+      napi_value undefined = nullptr;
+      if (napi_get_undefined(env, &undefined) == napi_ok) {
+        napi_resolve_deferred(env, deferred, undefined);
+      }
       check(env, status);
     }
     state.release();
@@ -5209,19 +5466,19 @@ auto async(Fn&& fn) {
 namespace detail {
 
 template <typename T>
-struct is_binary_view : std::false_type {};
-template <typename Byte>
-struct is_binary_view<anybind::basic_bytes_view<Byte>> : std::true_type {};
-template <typename Byte>
-struct is_binary_view<anybind::basic_array_buffer<Byte>> : std::true_type {};
-template <typename T>
-struct is_binary_view<anybind::typed_array<T>> : std::true_type {};
+struct tsfn_safe_arg {
+  static constexpr bool value = !any_nested_matches_v<is_string_view_pred, T> &&
+                                !any_nested_matches_v<is_binary_view_pred, T> &&
+                                !any_nested_matches_v<is_js_handle_pred, T> &&
+                                !any_nested_matches_v<is_raw_pointer_pred, T>;
+};
 
-template <typename T>
-struct tsfn_safe_type {
-  using U = std::decay_t<T>;
+template <typename R>
+struct tsfn_safe_return {
   static constexpr bool value =
-      !contains_view_v<U> && !is_binary_view<U>::value && !std::is_base_of_v<anybind::value, U>;
+      std::is_void_v<R> ||
+      (!std::is_reference_v<R> && !std::is_const_v<R> && !std::is_volatile_v<R> &&
+       tsfn_safe_arg<R>::value && !any_nested_matches_v<is_std_function_pred, R>);
 };
 
 /* Reads `value` as a string: a string property of an object, or the value coerced. */
@@ -5306,48 +5563,61 @@ inline js_error capture_js_error(napi_env env) noexcept {
  * Shared ownership state for one `napi_threadsafe_function`.
  *
  * `napi_create_threadsafe_function` starts with `initial_thread_count = 1`,
- * owned by `tsfn`. Every cross-thread call acquires a temporary thread count
- * while holding `mutex`, unlocks before calling `napi_call_threadsafe_function`
- * (so blocking calls never deadlock against `abort()` or `release()`), and
- * releases its temporary count afterwards.
+ * owned by `tsfn_owner`. Both `tsfn_owner` and the Node-API finalizer hold a
+ * strong `std::shared_ptr<tsfn_core>` so teardown never races with destruction.
  *
- * Node-API frees the handle once its finalizer returns, even while other threads
- * still hold counts (after an abort or when the environment shuts down). Calls
- * made outside the lock are therefore counted in `in_flight`, and `finalize`
- * waits for them to finish. By then Node-API is closing the handle, so any
- * blocked call returns `napi_closing` and the wait ends.
+ * Node-API invokes `finalize` on the JS thread and frees the handle once
+ * `finalize` returns. Every worker-thread call into the handle (`enqueue` or
+ * `close`) therefore increments `worker_in_flight` while holding `mutex`,
+ * unlocks before touching Node-API (so synchronous finalization on the JS
+ * thread never deadlocks), and decrements `worker_in_flight` afterwards.
+ * `finalize` waits for `worker_in_flight == 0` before returning.
  */
-struct tsfn_state {
-  mutable std::recursive_mutex mutex;
-  std::condition_variable_any idle;
-  size_t in_flight = 0;
+struct tsfn_core {
+  mutable std::mutex mutex;
+  std::condition_variable idle;
+  size_t worker_in_flight = 0;
   napi_threadsafe_function tsfn = nullptr;
   napi_env env = nullptr;
   std::thread::id js_thread;
   bool closed = false;
 
   void close(napi_threadsafe_function_release_mode mode) noexcept {
-    std::lock_guard<std::recursive_mutex> lock(mutex);
-    napi_threadsafe_function handle = tsfn;
-    tsfn = nullptr;
-    closed = true;
+    const bool on_js_thread = std::this_thread::get_id() == js_thread;
+    napi_threadsafe_function handle = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      handle = tsfn;
+      tsfn = nullptr;
+      closed = true;
+      if (handle != nullptr && !on_js_thread) ++worker_in_flight;
+    }
     if (handle != nullptr) {
       napi_release_threadsafe_function(handle, mode);
+      if (!on_js_thread) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (--worker_in_flight == 0) idle.notify_all();
+      }
     }
   }
 
   static void finalize(napi_env, void* data, void*) noexcept {
-    std::unique_ptr<std::weak_ptr<tsfn_state>> weak(static_cast<std::weak_ptr<tsfn_state>*>(data));
-    if (auto state = weak->lock()) {
-      std::unique_lock<std::recursive_mutex> lock(state->mutex);
-      state->tsfn = nullptr;
-      state->closed = true;
-      // The handle is freed when this returns: wait for calls still using it.
-      state->idle.wait(lock, [&] { return state->in_flight == 0; });
-    }
+    std::unique_ptr<std::shared_ptr<tsfn_core>> ref(static_cast<std::shared_ptr<tsfn_core>*>(data));
+    auto& core = **ref;
+    std::unique_lock<std::mutex> lock(core.mutex);
+    core.tsfn = nullptr;
+    core.closed = true;
+    // The handle is freed when this returns: wait for worker calls still using it.
+    core.idle.wait(lock, [&] { return core.worker_in_flight == 0; });
   }
+};
 
-  ~tsfn_state() noexcept { close(napi_tsfn_release); }
+struct tsfn_owner {
+  std::shared_ptr<tsfn_core> core;
+  explicit tsfn_owner(std::shared_ptr<tsfn_core> c) noexcept : core(std::move(c)) {}
+  ~tsfn_owner() noexcept {
+    if (core) core->close(napi_tsfn_release);
+  }
 };
 
 template <typename R, typename... Args>
@@ -5454,15 +5724,13 @@ class threadsafe_function;
 
 template <typename R, typename... Args>
 class threadsafe_function<R(Args...)> {
-  static_assert((detail::tsfn_safe_type<Args>::value && ...),
+  static_assert((detail::tsfn_safe_arg<Args>::value && ...),
                 "anybind::threadsafe_function: arguments must be owning C++ types that can cross "
-                "threads (use std::string or anybind::bytes instead of non-owning views or JS "
-                "handles)");
-  static_assert(std::is_void_v<R> ||
-                    (!std::is_reference_v<R> && !std::is_const_v<R> && !std::is_volatile_v<R> &&
-                     !std::is_pointer_v<R> && detail::tsfn_safe_type<R>::value),
+                "threads (use std::string, anybind::bytes, or smart pointers instead of "
+                "non-owning views, raw pointers, or JS handles)");
+  static_assert(detail::tsfn_safe_return<R>::value,
                 "anybind::threadsafe_function: return type must be void or an owning C++ value "
-                "type (not a reference, pointer, view, or JS handle)");
+                "type (not a reference, raw pointer, view, JS handle, or std::function)");
 
  public:
   threadsafe_function() noexcept = default;
@@ -5481,9 +5749,10 @@ class threadsafe_function<R(Args...)> {
   }
 
   explicit operator bool() const noexcept {
-    if (!state_) return false;
-    std::lock_guard<std::recursive_mutex> lock(state_->mutex);
-    return !state_->closed && state_->tsfn != nullptr;
+    if (!owner_) return false;
+    auto& core = *owner_->core;
+    std::lock_guard<std::mutex> lock(core.mutex);
+    return !core.closed && core.tsfn != nullptr;
   }
 
   /**
@@ -5539,7 +5808,7 @@ class threadsafe_function<R(Args...)> {
    */
   template <typename Ret = R, std::enable_if_t<!std::is_void_v<Ret>, int> = 0>
   Ret call(Args... args) const {
-    if (state_ && std::this_thread::get_id() == state_->js_thread) {
+    if (owner_ && std::this_thread::get_id() == owner_->core->js_thread) {
       throw std::runtime_error(
           "anybind::threadsafe_function::call: cannot block for a return value on the JS thread; "
           "use call_async() instead");
@@ -5551,44 +5820,46 @@ class threadsafe_function<R(Args...)> {
 
   /** Releases the underlying handle; already-queued calls still run. */
   void release() noexcept {
-    if (state_) state_->close(napi_tsfn_release);
+    if (owner_) owner_->core->close(napi_tsfn_release);
   }
 
   /** Aborts the underlying handle, unblocking blocked callers and rejecting new calls. */
   void abort() noexcept {
-    if (state_) state_->close(napi_tsfn_abort);
+    if (owner_) owner_->core->close(napi_tsfn_abort);
   }
 
   /** Keeps the JS event loop alive while this handle is active (JS thread only). */
   void ref() const {
-    if (!state_) return;
-    if (std::this_thread::get_id() != state_->js_thread) {
+    if (!owner_) return;
+    auto& core = *owner_->core;
+    if (std::this_thread::get_id() != core.js_thread) {
       throw std::runtime_error(
           "anybind::threadsafe_function::ref: must be called on the JS thread");
     }
-    std::lock_guard<std::recursive_mutex> lock(state_->mutex);
-    if (state_->closed || state_->tsfn == nullptr) return;
-    detail::check(state_->env, napi_ref_threadsafe_function(state_->env, state_->tsfn));
+    std::lock_guard<std::mutex> lock(core.mutex);
+    if (core.closed || core.tsfn == nullptr) return;
+    detail::check(core.env, napi_ref_threadsafe_function(core.env, core.tsfn));
   }
 
   /** Allows the JS event loop to exit even if this handle is still active (JS thread only). */
   void unref() const {
-    if (!state_) return;
-    if (std::this_thread::get_id() != state_->js_thread) {
+    if (!owner_) return;
+    auto& core = *owner_->core;
+    if (std::this_thread::get_id() != core.js_thread) {
       throw std::runtime_error(
           "anybind::threadsafe_function::unref: must be called on the JS thread");
     }
-    std::lock_guard<std::recursive_mutex> lock(state_->mutex);
-    if (state_->closed || state_->tsfn == nullptr) return;
-    detail::check(state_->env, napi_unref_threadsafe_function(state_->env, state_->tsfn));
+    std::lock_guard<std::mutex> lock(core.mutex);
+    if (core.closed || core.tsfn == nullptr) return;
+    detail::check(core.env, napi_unref_threadsafe_function(core.env, core.tsfn));
   }
 
  private:
   template <typename T, typename SFINAE>
   friend struct detail::type_caster;
 
-  explicit threadsafe_function(std::shared_ptr<detail::tsfn_state> state) noexcept
-      : state_(std::move(state)) {}
+  explicit threadsafe_function(std::shared_ptr<detail::tsfn_owner> owner) noexcept
+      : owner_(std::move(owner)) {}
 
   static threadsafe_function from_raw(napi_env env, napi_value func, size_t max_queue_size,
                                       std::string_view resource_name) {
@@ -5597,47 +5868,49 @@ class threadsafe_function<R(Args...)> {
     const size_t len = resource_name.empty() ? NAPI_AUTO_LENGTH : resource_name.size();
     detail::check(env, napi_create_string_utf8(env, ptr, len, &name));
 
-    auto state = std::make_shared<detail::tsfn_state>();
-    state->env = env;
-    state->js_thread = std::this_thread::get_id();
-    auto finalize_ref = std::make_unique<std::weak_ptr<detail::tsfn_state>>(state);
+    auto core = std::make_shared<detail::tsfn_core>();
+    core->env = env;
+    core->js_thread = std::this_thread::get_id();
+    auto finalize_ref = std::make_unique<std::shared_ptr<detail::tsfn_core>>(core);
     detail::check(env, napi_create_threadsafe_function(
                            env, func, nullptr, name, max_queue_size, 1, finalize_ref.get(),
-                           &detail::tsfn_state::finalize, nullptr,
-                           &detail::tsfn_call_js<R, Args...>, &state->tsfn));
+                           &detail::tsfn_core::finalize, nullptr, &detail::tsfn_call_js<R, Args...>,
+                           &core->tsfn));
     finalize_ref.release();
-    return threadsafe_function(std::move(state));
+    return threadsafe_function(std::make_shared<detail::tsfn_owner>(std::move(core)));
   }
 
   napi_status enqueue(std::unique_ptr<detail::tsfn_payload<R, Args...>> payload,
                       napi_threadsafe_function_call_mode mode) const noexcept {
-    if (!state_) return napi_closing;
+    if (!owner_) return napi_closing;
+    auto& core = *owner_->core;
+    const bool on_js_thread = std::this_thread::get_id() == core.js_thread;
     // Only the JS thread drains the queue, so it must never wait for space in it.
-    if (std::this_thread::get_id() == state_->js_thread) mode = napi_tsfn_nonblocking;
+    if (on_js_thread) mode = napi_tsfn_nonblocking;
     napi_threadsafe_function handle = nullptr;
     {
-      std::lock_guard<std::recursive_mutex> lock(state_->mutex);
-      if (state_->closed || state_->tsfn == nullptr) return napi_closing;
-      if (napi_acquire_threadsafe_function(state_->tsfn) != napi_ok) {
-        state_->closed = true;
+      std::lock_guard<std::mutex> lock(core.mutex);
+      if (core.closed || core.tsfn == nullptr) return napi_closing;
+      if (napi_acquire_threadsafe_function(core.tsfn) != napi_ok) {
+        core.closed = true;
         return napi_closing;
       }
-      handle = state_->tsfn;
-      ++state_->in_flight;
+      handle = core.tsfn;
+      if (!on_js_thread) ++core.worker_in_flight;
     }
     const napi_status status = napi_call_threadsafe_function(handle, payload.get(), mode);
     if (status == napi_ok) {
       payload.release();
     }
     napi_release_threadsafe_function(handle, napi_tsfn_release);
-    {
-      std::lock_guard<std::recursive_mutex> lock(state_->mutex);
-      if (--state_->in_flight == 0) state_->idle.notify_all();
+    if (!on_js_thread) {
+      std::lock_guard<std::mutex> lock(core.mutex);
+      if (--core.worker_in_flight == 0) core.idle.notify_all();
     }
     return status;
   }
 
-  std::shared_ptr<detail::tsfn_state> state_;
+  std::shared_ptr<detail::tsfn_owner> owner_;
 };
 
 namespace detail {
