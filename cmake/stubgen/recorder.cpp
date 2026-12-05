@@ -794,13 +794,10 @@ napi_status NAPI_CDECL napi_get_reference_value(napi_env env, napi_ref ref, napi
 
 napi_status NAPI_CDECL napi_set_instance_data(napi_env env, void* data, napi_finalize finalize_cb,
                                               void* finalize_hint) {
-  const auto prev_cb = env->instance_finalize;
-  void* prev_data = env->instance_data;
-  void* prev_hint = env->instance_hint;
+  // Per the Node-API spec, overwriting instance data does not invoke the previous finalizer.
   env->instance_data = data;
   env->instance_finalize = finalize_cb;
   env->instance_hint = finalize_hint;
-  if (prev_cb != nullptr) prev_cb(env, prev_data, prev_hint);
   return ok(env);
 }
 
