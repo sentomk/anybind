@@ -280,6 +280,15 @@ export function registerTests(test) {
       m.__anybind_dts__,
       /export function keywords\(default_: number, this_: number, my_arg: number, _2d: number\): number;/,
     );
+    assert.match(
+      m.__anybind_dts__,
+      /export function strictParams\(public_: number, interface_: number\): number;/,
+    );
+    assert.equal(m.strictParams(3, 4), 7);
+    assert.deepEqual(
+      Array.from(m.bytesFromView(new Uint8Array([10, 20]))),
+      [11, 20],
+    );
     // Error messages keep the original C++-side name.
     assert.throws(() => m.keywords("x", 1, 1, 1), {
       name: "TypeError",
@@ -1644,27 +1653,29 @@ export function registerTests(test) {
     });
     for (const args of [[], [undefined]]) {
       assert.equal(e.defaultColor(...args), e.Color.Green);
+      // Native defaults come from C++, so invalid enum defaults throw Error, not TypeError.
       assert.throws(() => e.invalidDefaultColor(...args), {
-        name: "TypeError",
-        message:
-          /argument 1 \(color\): expected a registered value of enum Color/,
+        name: "Error",
+        message: /default value for enum Color is not a registered value/,
       });
-      assert.throws(
-        () => e.paletteSize(...args),
-        /registered value of enum Color/,
-      );
-      assert.throws(
-        () => e.paletteColor(...args),
-        /property 'color': expected a registered value of enum Color/,
-      );
+      assert.throws(() => e.paletteSize(...args), {
+        name: "Error",
+        message: /default value for enum Color is not a registered value/,
+      });
+      assert.throws(() => e.paletteColor(...args), {
+        name: "Error",
+        message:
+          /property 'color': .*default value for enum Color is not a registered value/,
+      });
     }
     assert.equal(e.invalidDefaultColor(e.Color.Red), -1);
     assert.equal(e.paletteSize({}), 0);
     assert.equal(e.paletteColor({ color: e.Color.Green }), 2);
-    assert.throws(
-      () => e.paletteColor({}),
-      /property 'color': expected a registered value of enum Color/,
-    );
+    assert.throws(() => e.paletteColor({}), {
+      name: "Error",
+      message:
+        /property 'color': .*default value for enum Color is not a registered value/,
+    });
     assert.equal(e.pick(2), true);
     assert.equal(e.pick(7), false);
     assert.match(e.__anybind_dts__, /echoColor\(color: Color\): Color;/);
@@ -1768,7 +1779,36 @@ export function registerTests(test) {
     // The moved-from temporary is gone; only the wrapped instance remains.
     assert.equal(c.tokensAlive(), before + 1);
 
+    // Abstract base class bound with `anybind::no_init` + derived class + move-only lambdas.
+    assert.throws(() => new c.AbstractShape(), {
+      name: "TypeError",
+      message: /AbstractShape: Illegal constructor/,
+    });
+    const disk = new c.Disk(2);
+    assert.ok(disk instanceof c.AbstractShape);
+    assert.equal(disk.area(), 12);
+    assert.equal(disk.tag(), 7);
+    assert.equal(c.shapeArea(disk), 12);
+    assert.equal(disk.scale(3), 6);
+    assert.equal(disk.bonus(), 7.5);
+    assert.equal(disk.diameter, 12);
+    disk.r = 5;
+    assert.equal(disk.r, 5);
+    assert.equal(disk.diameter, 10);
+    const factoryShape = c.makeDisk(4);
+    assert.ok(factoryShape instanceof c.AbstractShape);
+    assert.equal(factoryShape.area(), 48);
+    assert.equal(
+      c.sumPairItems([new c.NonDefaultItem(11), new c.NonDefaultItem(31)]),
+      42,
+    );
+
     const dts = c.__anybind_dts__;
+    assert.ok(
+      dts.includes(
+        "/**\n * An abstract shape.\n */\nexport class AbstractShape {\n  protected constructor();\n",
+      ),
+    );
     assert.ok(
       dts.includes("export function addVec(a: Vec2, b: Vec2): Vec2;\n"),
     );
@@ -3073,6 +3113,13 @@ export function registerTests(test) {
       "kebab-key": "ok",
       count: 2,
     });
+    assert.deepEqual(st.echoValueBox({ v: undefined }), { v: undefined });
+    assert.deepEqual(st.echoValueBox({ v: 123 }), { v: 123 });
+    assert.throws(() => st.echoValueBox({}), {
+      name: "TypeError",
+      message: /property 'v': missing required property/,
+    });
+    assert.deepEqual(st.echoLeadingUnderscore({ _id: 9 }), { _id: 9 });
 
     // Generated .d.ts signatures.
     assert.match(

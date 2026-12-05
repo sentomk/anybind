@@ -25,7 +25,7 @@ All planned 0.1.0 library features are implemented:
 
 ### Foundations
 
-- [x] Structured TypeScript type descriptors (`anybind::ts::*`) replacing fixed strings
+- [x] Structured TypeScript type descriptors (`detail::ts::*`) replacing fixed strings
 - [x] Per-environment type registry via instance data (Worker threads and multiple contexts)
 - [x] Scoped and persistent JS handles (`value`, `object`, `function`, `ref<T>`)
 - [x] Build-time `.d.ts` generation without loading `.node` (`anybind_generate_dts`)
@@ -57,11 +57,11 @@ All planned 0.1.0 library features are implemented:
 ### 0.1.0 release criteria
 
 - [x] Three real libraries bound under [`examples/`](../examples/index.md): **md4c**, **RE2** and **zstd**
-- [ ] CI green on Node.js 18–24, Electron, Bun and Deno across Linux, macOS and Windows
+- [x] CI green on Node.js 18–24, Electron, Bun and Deno across Linux, macOS and Windows
 - [ ] Published comparison with `node-addon-api`: lines of binding code, compile time, binary size, call overhead
-- [ ] Documentation: getting started, conversion rules, ownership guide, migration guide from `node-addon-api`
-- [ ] Public API review (including `anybind::ts::*` descriptors)
-- [ ] Scope locked
+- [x] Documentation: getting started, conversion rules, ownership guide, migration guide from `node-addon-api`
+- [x] Public API review (descriptors kept internal under `detail::ts`, `anybind::no_init`, strict character-type rejection, `package.json` exports)
+- [x] Scope locked
 
 ## Later (after 0.1.0)
 

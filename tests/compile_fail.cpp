@@ -16,7 +16,9 @@
  * returning a `std::string_view` or nested `bytes_view` from `anybind::async`.
  * Cases 23 and 24: passing a raw pointer or returning `std::function` through
  * `anybind::threadsafe_function`. Cases 25 and 26: returning nested scoped JS
- * handles or a non-owning binary view from a `std::function` callback.
+ * handles or a non-owning binary view from a `std::function` callback. Case 27:
+ * binding `char` as a JS number. Case 28: binding an `ANYBIND_STRUCT` type with
+ * `class_<T>`. Cases 29 and 30: cv-qualified types in `env_data<T>` and `ref<T>`.
  * Case 0 is the control: the same bindings with owning std::string compile.
  * Built on demand by tests/compile_fail.test.mjs (targets are EXCLUDE_FROM_ALL).
  */
@@ -41,7 +43,7 @@ struct Text {
   std::string value;
 };
 
-#if ANYBIND_CF_CASE == 0 || ANYBIND_CF_CASE == 5
+#if ANYBIND_CF_CASE == 0 || ANYBIND_CF_CASE == 5 || ANYBIND_CF_CASE == 28
 struct Holder {
   std::vector<text_t> parts;
 };
@@ -121,7 +123,16 @@ ANYBIND_MODULE(compile_fail, m) {
   m.def("f", [](std::function<std::vector<anybind::value>()>) {});
 #elif ANYBIND_CF_CASE == 26
   m.def("f", [](std::function<anybind::bytes_view()>) {});
+#elif ANYBIND_CF_CASE == 27
+  m.def("f", [](char c) { return c; });
+#elif ANYBIND_CF_CASE == 28
+  anybind::class_<Holder>(m, "Holder");
+#elif ANYBIND_CF_CASE == 29
+  (void)anybind::env_data<const Bound>(m.env());
+#elif ANYBIND_CF_CASE == 30
+  anybind::ref<const anybind::value> r;
+  (void)r;
 #else
-#error "ANYBIND_CF_CASE must be 0..26"
+#error "ANYBIND_CF_CASE must be 0..30"
 #endif
 }

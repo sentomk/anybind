@@ -101,6 +101,22 @@ const cases = [
     "std::function callback returning non-owning binary view",
     /cannot return non-owning binary views/,
   ],
+  [
+    27,
+    "char parameter as JS number",
+    /character types .* do not convert as JS numbers/,
+  ],
+  [
+    28,
+    "binding an ANYBIND_STRUCT type with class_<T>",
+    /already has a specialized type_caster/,
+  ],
+  [
+    29,
+    "cv-qualified type in env_data<T>",
+    /must be an unqualified object type/,
+  ],
+  [30, "cv-qualified type in ref<T>", /must be unqualified/],
 ];
 
 function build(id) {

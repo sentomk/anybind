@@ -70,6 +70,20 @@ constructor, add `.def(anybind::init<>{})`.
 Classes that can be neither copied nor moved work too: the object is constructed in
 place.
 
+### Non-constructible and abstract classes (`anybind::no_init`)
+
+To bind an abstract base class or a handle type created only by factory functions, pass
+`anybind::no_init`:
+
+```cpp
+anybind::class_<Shape>(m, "Shape", anybind::no_init).def("area", &Shape::area);
+anybind::class_<Circle>(m, "Circle", anybind::init<double>{}, "radius"_a).base<Shape>();
+```
+
+Calling `new Shape()` from JavaScript throws `TypeError: Shape: Illegal constructor`, and
+the generated declaration emits `protected constructor();` so derived classes can still
+extend `Shape` in TypeScript while direct `new Shape()` calls are rejected.
+
 ## Methods
 
 `.def(name, &T::method, ...)` binds an instance method. `const` methods are fine, and

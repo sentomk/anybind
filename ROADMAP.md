@@ -146,14 +146,15 @@ with this?_ It ships only once every release criterion below is met.
   - **md4c**: free functions and strings (the first integration)
   - **RE2**: classes and lifetimes
   - **zstd**: buffers, `bigint`, async
-- [ ] CI green on Node.js 18–24, Electron, Bun and Deno, across Linux, macOS and Windows
+- [x] CI green on Node.js 18–24, Electron, Bun and Deno, across Linux, macOS and Windows
 - [ ] Published comparison with `node-addon-api`: lines of binding code, compile time,
       binary size, call overhead
-- [ ] Documentation: getting started, conversion rules for every type, ownership guide,
+- [x] Documentation: getting started, conversion rules for every type, ownership guide,
       migration guide from `node-addon-api`
-- [ ] Public API review: the API shape should be stable at release, since breaking changes
-      get expensive once users adopt it (including the `ts::` descriptor nodes)
-- [ ] Scope locked: anything not listed above goes to "Later"
+- [x] Public API review: the API shape should be stable at release, since breaking changes
+      get expensive once users adopt it (type descriptors kept internal under `detail::ts`
+      until custom casters are stabilized)
+- [x] Scope locked: anything not listed above goes to "Later"
 
 **Launch demo:** one `.node` file loaded in Node, Bun, Deno and Electron, the generated
 `.d.ts` with classes and overloads, and the code-size comparison with `node-addon-api`.

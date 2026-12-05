@@ -8,7 +8,7 @@ This page summarizes every built-in conversion between C++, JavaScript and TypeS
 | --- | --- | --- | --- |
 | `void` (return) | `undefined` | `void` | |
 | `bool` | `boolean` | `boolean` | Strict check; no truthy coercion. |
-| `int8_t` .. `uint32_t` (integers ≤ 32-bit) | `number` | `number` | Must be an exact integer within the C++ type's range. |
+| `int8_t` .. `uint32_t` (integers ≤ 32-bit) | `number` | `number` | Must be an exact integer within the C++ type's range. Character types (`char`, `wchar_t`, `char16_t`, `char32_t`, `char8_t`) are rejected at compile time because `char` signedness varies by platform; use `int8_t`/`uint8_t` or `std::string`/`std::u16string`. |
 | `float`, `double` | `number` | `number` | Finite doubles outside `float`'s range throw `TypeError`; `NaN` and `±Infinity` pass through. |
 | `int64_t`, `uint64_t`, `size_t`, `ptrdiff_t` | `number` (or `bigint` in) | `number` | Safe integer range (`±(2^53 - 1)`); returning out-of-range throws `Error`. |
 | `anybind::bigint<int64_t>` / `bigint<uint64_t>` | `number \| bigint` in, `bigint` out | `number \| bigint` in, `bigint` out | Full 64-bit precision; numbers must be safe integers; out-of-range bigints throw `TypeError`. |
