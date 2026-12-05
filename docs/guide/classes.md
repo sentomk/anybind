@@ -80,9 +80,12 @@ anybind::class_<Shape>(m, "Shape", anybind::no_init).def("area", &Shape::area);
 anybind::class_<Circle>(m, "Circle", anybind::init<double>{}, "radius"_a).base<Shape>();
 ```
 
-Calling `new Shape()` from JavaScript throws `TypeError: Shape: Illegal constructor`, and
-the generated declaration emits `protected constructor();` so derived classes can still
-extend `Shape` in TypeScript while direct `new Shape()` calls are rejected.
+Calling `new Shape()` from JavaScript — or calling `super()` from a JavaScript subclass
+extending `Shape` — throws `TypeError: Shape: Illegal constructor`, because there is no
+native constructor to back the object. Instances can only be created by C++ factory
+functions or by bound C++ derived classes registered with `.base<Shape>()`. The generated
+declaration emits `protected constructor();` so those bound derived classes can extend
+`Shape` in TypeScript while direct `new Shape()` calls are rejected.
 
 ## Methods
 

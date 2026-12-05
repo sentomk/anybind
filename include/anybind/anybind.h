@@ -595,8 +595,11 @@ struct init {};
 
 /**
  * Marks a `class_<T>` as not constructible from JavaScript (for abstract base
- * classes or factory-created handles). Calling `new Class()` throws a `TypeError`,
- * and `.d.ts` emits `protected constructor();`.
+ * classes or factory-created handles). Calling `new Class()` (or `super()` from
+ * a JavaScript subclass) throws a `TypeError`; instances can only be created by
+ * C++ factories or bound C++ derived classes using `.base<T>()`. The generated
+ * `.d.ts` emits `protected constructor();` so bound derived classes can extend
+ * the base type while direct construction is rejected.
  *
  *  anybind::class_<Shape>(m, "Shape", anybind::no_init).def("area", &Shape::area);
  */

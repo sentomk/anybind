@@ -1784,6 +1784,11 @@ export function registerTests(test) {
       name: "TypeError",
       message: /AbstractShape: Illegal constructor/,
     });
+    class JsShape extends c.AbstractShape {}
+    assert.throws(() => new JsShape(), {
+      name: "TypeError",
+      message: /AbstractShape: Illegal constructor/,
+    });
     const disk = new c.Disk(2);
     assert.ok(disk instanceof c.AbstractShape);
     assert.equal(disk.area(), 12);
