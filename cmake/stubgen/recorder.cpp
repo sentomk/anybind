@@ -16,6 +16,7 @@
  */
 #include "recorder.h"
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -152,18 +153,28 @@ napi_value lookup(napi_env env, napi_value object, const std::string& key) {
   return env->undefined;
 }
 
+bool parse_array_index(const std::string& key, uint32_t* out) {
+  if (key.empty() || key.size() > 10) return false;
+  if (key.size() > 1 && key[0] == '0') return false;
+  uint64_t value = 0;
+  for (char c : key) {
+    if (c < '0' || c > '9') return false;
+    value = value * 10 + static_cast<uint64_t>(c - '0');
+    if (value >= UINT32_MAX) return false;
+  }
+  *out = static_cast<uint32_t>(value);
+  return true;
+}
+
 void set_own(napi_value object, const std::string& key, napi_value value) {
   if (napi_value* found = find_own(object, key)) {
     *found = value;
   } else {
     object->properties.emplace_back(key, value);
   }
-  if (object->is_array) {
-    char* end = nullptr;
-    const unsigned long index = strtoul(key.c_str(), &end, 10);
-    if (!key.empty() && *end == '\0' && index < UINT32_MAX && index + 1 > object->length) {
-      object->length = static_cast<uint32_t>(index + 1);
-    }
+  uint32_t index = 0;
+  if (object->is_array && parse_array_index(key, &index) && index + 1 > object->length) {
+    object->length = index + 1;
   }
 }
 
@@ -243,17 +254,24 @@ napi_env create_env() {
 void destroy_env(napi_env env) {
   // Same order as an environment teardown: cleanup hooks (last added first),
   // then object finalizers, then the instance data finalizer.
-  for (auto it = env->cleanup_hooks.rbegin(); it != env->cleanup_hooks.rend(); ++it) {
-    it->first(it->second);
+  while (!env->cleanup_hooks.empty()) {
+    const auto hook = env->cleanup_hooks.back();
+    env->cleanup_hooks.pop_back();
+    hook.first(hook.second);
   }
-  env->cleanup_hooks.clear();
   for (size_t i = 0; i < env->finalizers.size(); ++i) {
     const auto f = env->finalizers[i];
     f.callback(env, f.data, f.hint);
   }
   env->finalizers.clear();
   if (env->instance_finalize != nullptr) {
-    env->instance_finalize(env, env->instance_data, env->instance_hint);
+    const auto cb = env->instance_finalize;
+    void* data = env->instance_data;
+    void* hint = env->instance_hint;
+    env->instance_finalize = nullptr;
+    env->instance_data = nullptr;
+    env->instance_hint = nullptr;
+    cb(env, data, hint);
   }
   if (g_env == env) g_env = nullptr;
   delete env;
@@ -289,7 +307,7 @@ bool take_exception(napi_env env, std::string* message) {
 
 /* === Errors and exceptions === */
 
-napi_status NAPI_CDECL napi_get_last_error_info(node_api_basic_env env,
+napi_status NAPI_CDECL napi_get_last_error_info(napi_env env,
                                                 const napi_extended_error_info** result) {
   ANYBIND_STUBGEN_CHECK_ARG(env, result);
   *result = &env->error_info;
@@ -344,6 +362,17 @@ napi_status NAPI_CDECL napi_create_type_error(napi_env env, napi_value code, nap
   ANYBIND_STUBGEN_CHECK_ARG(env, result);
   if (msg->type != napi_string) return fail(env, napi_string_expected, "A string was expected");
   *result = make_error(env, "TypeError",
+                       code && code->type == napi_string ? code->string.c_str() : nullptr,
+                       msg->string.c_str());
+  return ok(env);
+}
+
+napi_status NAPI_CDECL napi_create_range_error(napi_env env, napi_value code, napi_value msg,
+                                               napi_value* result) {
+  ANYBIND_STUBGEN_CHECK_ARG(env, msg);
+  ANYBIND_STUBGEN_CHECK_ARG(env, result);
+  if (msg->type != napi_string) return fail(env, napi_string_expected, "A string was expected");
+  *result = make_error(env, "RangeError",
                        code && code->type == napi_string ? code->string.c_str() : nullptr,
                        msg->string.c_str());
   return ok(env);
@@ -718,7 +747,7 @@ napi_status NAPI_CDECL napi_create_reference(napi_env env, napi_value value,
 }
 
 napi_status NAPI_CDECL napi_add_finalizer(napi_env env, napi_value js_object, void* finalize_data,
-                                          node_api_basic_finalize finalize_cb, void* finalize_hint,
+                                          napi_finalize finalize_cb, void* finalize_hint,
                                           napi_ref* result) {
   ANYBIND_STUBGEN_CHECK_ARG(env, js_object);
   ANYBIND_STUBGEN_CHECK_ARG(env, finalize_cb);
@@ -730,7 +759,7 @@ napi_status NAPI_CDECL napi_add_finalizer(napi_env env, napi_value js_object, vo
   return ok(env);
 }
 
-napi_status NAPI_CDECL napi_delete_reference(node_api_basic_env env, napi_ref ref) {
+napi_status NAPI_CDECL napi_delete_reference(napi_env env, napi_ref ref) {
   ANYBIND_STUBGEN_CHECK_ARG(env, ref);
   ref->deleted = true;
   ref->value = nullptr;
@@ -763,34 +792,34 @@ napi_status NAPI_CDECL napi_get_reference_value(napi_env env, napi_ref ref, napi
 
 /* === Environment === */
 
-napi_status NAPI_CDECL napi_set_instance_data(node_api_basic_env env, void* data,
-                                              napi_finalize finalize_cb, void* finalize_hint) {
+napi_status NAPI_CDECL napi_set_instance_data(napi_env env, void* data, napi_finalize finalize_cb,
+                                              void* finalize_hint) {
+  // Per the Node-API spec, overwriting instance data does not invoke the previous finalizer.
   env->instance_data = data;
   env->instance_finalize = finalize_cb;
   env->instance_hint = finalize_hint;
   return ok(env);
 }
 
-napi_status NAPI_CDECL napi_get_instance_data(node_api_basic_env env, void** data) {
+napi_status NAPI_CDECL napi_get_instance_data(napi_env env, void** data) {
   ANYBIND_STUBGEN_CHECK_ARG(env, data);
   *data = env->instance_data;
   return ok(env);
 }
 
-napi_status NAPI_CDECL napi_get_version(node_api_basic_env env, uint32_t* result) {
+napi_status NAPI_CDECL napi_get_version(napi_env env, uint32_t* result) {
   ANYBIND_STUBGEN_CHECK_ARG(env, result);
   *result = NAPI_VERSION;
   return ok(env);
 }
 
-napi_status NAPI_CDECL napi_add_env_cleanup_hook(node_api_basic_env env, napi_cleanup_hook fun,
-                                                 void* arg) {
+napi_status NAPI_CDECL napi_add_env_cleanup_hook(napi_env env, napi_cleanup_hook fun, void* arg) {
   ANYBIND_STUBGEN_CHECK_ARG(env, fun);
   env->cleanup_hooks.emplace_back(fun, arg);
   return ok(env);
 }
 
-napi_status NAPI_CDECL napi_remove_env_cleanup_hook(node_api_basic_env env, napi_cleanup_hook fun,
+napi_status NAPI_CDECL napi_remove_env_cleanup_hook(napi_env env, napi_cleanup_hook fun,
                                                     void* arg) {
   ANYBIND_STUBGEN_CHECK_ARG(env, fun);
   auto& hooks = env->cleanup_hooks;

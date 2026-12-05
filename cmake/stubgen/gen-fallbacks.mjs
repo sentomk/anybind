@@ -2,27 +2,121 @@
 // implement, so that bindings calling them still link into the stub
 // generator. Each stub fails with "not supported during stub generation".
 //
-//   node gen-fallbacks.mjs <recorder.cpp> <output.cpp> <anybind root>
+//   node gen-fallbacks.mjs <recorder.cpp> <output.cpp> <node_api_include_dir>
 
-import { readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
-const [recorderPath, outPath, anybindRoot] = process.argv.slice(2);
-if (!recorderPath || !outPath || !anybindRoot) {
+const [recorderPath, outPath, includeDir] = process.argv.slice(2);
+if (!recorderPath || !outPath || !includeDir) {
   console.error(
-    "usage: gen-fallbacks.mjs <recorder.cpp> <output.cpp> <anybind root>",
+    "usage: gen-fallbacks.mjs <recorder.cpp> <output.cpp> <node_api_include_dir>",
   );
   process.exit(2);
 }
 
-const require = createRequire(import.meta.url);
-const symbols = require(
-  require.resolve("node-api-headers/symbols", { paths: [anybindRoot] }),
-);
-const all = new Set();
-for (const version of Object.values(symbols)) {
-  for (const name of version.js_native_api_symbols) all.add(name);
-  for (const name of version.node_api_symbols) all.add(name);
+// Strip a trailing parameter identifier from a simple C parameter declaration
+// (e.g. "const napi_extended_error_info** result" -> "const napi_extended_error_info**")
+// so the generated C++ definitions never trigger -Wunused-parameter warnings.
+function stripParamName(param) {
+  const trimmed = param.trim().replace(/\s+/g, " ");
+  if (!trimmed || trimmed === "void" || trimmed === "...") return trimmed;
+  // Function-pointer or array parameters are kept intact; standard Node-API
+  // headers only use typedef'd callback pointers.
+  if (/[()[\]]/.test(trimmed)) return trimmed;
+  // Already unnamed if ending with pointer/qualifier token.
+  if (/[*]$/.test(trimmed) || /\b(const|volatile|restrict)$/.test(trimmed)) {
+    return trimmed;
+  }
+  const tokens = trimmed.split(" ");
+  if (tokens.length <= 1) return trimmed;
+  // Keep multi-word C types when there is no parameter name (e.g. "struct foo").
+  const last = tokens[tokens.length - 1];
+  if (
+    /^(int|char|short|long|double|float|void|signed|unsigned)$/.test(last) ||
+    tokens[tokens.length - 2] === "struct" ||
+    tokens[tokens.length - 2] === "enum" ||
+    tokens[tokens.length - 2] === "union"
+  ) {
+    return trimmed;
+  }
+  return tokens.slice(0, -1).join(" ");
+}
+
+// Parse NAPI_EXTERN prototypes from js_native_api.h and node_api.h while
+// skipping NAPI_EXPERIMENTAL / NAPI_VERSION_EXPERIMENTAL blocks.
+function parseHeaders(dir) {
+  const decls = new Map();
+  let maxVersion = 8;
+
+  for (const name of ["js_native_api.h", "node_api.h"]) {
+    const filePath = path.join(dir, name);
+    if (!existsSync(filePath)) {
+      console.error(`gen-fallbacks.mjs: ${filePath} not found`);
+      process.exit(1);
+    }
+    const raw = readFileSync(filePath, "utf8");
+    const lines = raw.split(/\r?\n/);
+    const kept = [];
+    const expStack = [];
+    let expDepth = 0;
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      const verMatch = trimmed.match(/^#\s*if\s+NAPI_VERSION\s*>=\s*(\d+)\b/);
+      if (verMatch) {
+        const ver = Number.parseInt(verMatch[1], 10);
+        if (ver < 1000 && ver > maxVersion) maxVersion = ver;
+      }
+      if (/^#\s*if/.test(trimmed)) {
+        const isNegated =
+          /^#\s*ifndef\b/.test(trimmed) ||
+          /!\s*defined\s*\(\s*NAPI_EXPERIMENTAL\s*\)/.test(trimmed);
+        const isExp =
+          !isNegated &&
+          /\bNAPI_EXPERIMENTAL\b|\bNAPI_VERSION_EXPERIMENTAL\b/.test(trimmed);
+        expStack.push({ isExp, active: isExp });
+        if (isExp) expDepth++;
+        continue;
+      }
+      if (/^#\s*else\b/.test(trimmed)) {
+        const top = expStack[expStack.length - 1];
+        if (top?.isExp) {
+          expDepth += top.active ? -1 : 1;
+          top.active = !top.active;
+        }
+        continue;
+      }
+      if (/^#\s*endif\b/.test(trimmed)) {
+        const top = expStack.pop();
+        if (top?.active) expDepth--;
+        continue;
+      }
+      if (/^#\s*elif\b/.test(trimmed)) {
+        continue;
+      }
+      if (expDepth === 0) kept.push(line);
+    }
+
+    const cleaned = kept
+      .join("\n")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\/\/[^\n]*/g, "");
+
+    const re =
+      /\bNAPI_EXTERN\s+(?:NAPI_NO_RETURN\s+)?(\w+)\s+NAPI_CDECL\s+((?:napi|node_api)_\w+)\s*\(([^;]*)\)\s*;/g;
+    for (const m of cleaned.matchAll(re)) {
+      const [, retType, fnName, rawParams] = m;
+      const params = rawParams
+        .split(",")
+        .map(stripParamName)
+        .filter((p) => p.length > 0)
+        .join(", ");
+      decls.set(fnName, { retType, params });
+    }
+  }
+
+  return { decls, maxVersion };
 }
 
 // recorder.cpp defines its functions as `... NAPI_CDECL napi_name(`.
@@ -34,19 +128,32 @@ const implemented = new Set(
   ].map((m) => m[1]),
 );
 
-const missing = [...all].filter((name) => !implemented.has(name)).sort();
+const { decls, maxVersion } = parseHeaders(includeDir);
+const missing = [...decls.entries()]
+  .filter(([name]) => !implemented.has(name))
+  .sort(([a], [b]) => a.localeCompare(b));
+
 const lines = [
   "// Generated by anybind (cmake/stubgen/gen-fallbacks.mjs). Do not edit.",
   "//",
-  "// Node-API functions the stub generator does not implement. They are",
-  "// declared without parameters on purpose: this file does not include the",
-  "// Node-API headers, and each stub only records which function was called.",
+  "// Node-API functions the stub generator does not implement. Each stub has",
+  "// the exact signature from the active Node-API headers and reports which",
+  "// function was called.",
+  "#undef NAPI_VERSION",
+  `#define NAPI_VERSION ${maxVersion}`,
+  "#include <node_api.h>",
+  "",
   'extern "C" int anybind_stubgen_unsupported(const char* name);',
   "",
-  ...missing.map(
-    (name) =>
-      `extern "C" int ${name}() { return anybind_stubgen_unsupported("${name}"); }`,
-  ),
+  'extern "C" {',
+  ...missing.map(([name, { retType, params }]) => {
+    const sig = `${retType} NAPI_CDECL ${name}(${params})`;
+    if (retType === "void") {
+      return `${sig} { anybind_stubgen_unsupported("${name}"); }`;
+    }
+    return `${sig} { return static_cast<${retType}>(anybind_stubgen_unsupported("${name}")); }`;
+  }),
+  '}  // extern "C"',
   "",
 ];
 const text = lines.join("\n");

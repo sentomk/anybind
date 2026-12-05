@@ -7,7 +7,7 @@
     "type": "git",
     "url": "git+https://github.com/sentomk/anybind.git"
   },
-  "homepage": "https://github.com/sentomk/anybind#readme",
+  "homepage": "https://sentomk.github.io/anybind/",
   "bugs": "https://github.com/sentomk/anybind/issues",
   "keywords": [
     "node-api",
@@ -24,6 +24,15 @@
   ],
   "main": "index.js",
   "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./cmake/anybind.cmake": "./cmake/anybind.cmake",
+    "./include/*": "./include/*",
+    "./package.json": "./package.json"
+  },
   "bin": {
     "anybind-stubgen": "bin/anybind-stubgen.mjs"
   },

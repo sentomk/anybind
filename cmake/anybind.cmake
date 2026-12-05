@@ -14,6 +14,10 @@
 
 include_guard(GLOBAL)
 
+if(CMAKE_VERSION VERSION_LESS 3.21)
+  message(FATAL_ERROR "anybind: CMake 3.21 or newer is required (found ${CMAKE_VERSION}).")
+endif()
+
 get_filename_component(ANYBIND_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
 set(_anybind_need_def OFF)
@@ -26,8 +30,8 @@ if(NOT ANYBIND_NODE_API_INCLUDE_DIR OR _anybind_need_def)
   # Prints "<include dir>\n<def path>" from node-api-headers, or an empty string.
   execute_process(
     COMMAND "${ANYBIND_NODE_EXECUTABLE}" -e
-            "try { const h = require(require.resolve('node-api-headers', { paths: [process.argv[1]] })); console.log(h.include_dir + '\\n' + h.def_paths.node_api_def); } catch {}"
-            "${ANYBIND_ROOT}"
+            "try { const h = require(require.resolve('node-api-headers', { paths: process.argv.slice(1) })); console.log(h.include_dir + '\\n' + h.def_paths.node_api_def); } catch {}"
+            "${ANYBIND_ROOT}" "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}"
     OUTPUT_VARIABLE _anybind_headers
     OUTPUT_STRIP_TRAILING_WHITESPACE
     COMMAND_ERROR_IS_FATAL ANY)
@@ -69,9 +73,8 @@ if(NOT TARGET anybind::anybind)
   # that provides the Node-API functions itself (the stub generator).
   add_library(anybind_include INTERFACE)
   add_library(anybind::headers ALIAS anybind_include)
-  target_include_directories(anybind_include INTERFACE
-    "${ANYBIND_ROOT}/include"
-    "${ANYBIND_NODE_API_INCLUDE_DIR}")
+  target_include_directories(anybind_include INTERFACE "${ANYBIND_ROOT}/include")
+  target_include_directories(anybind_include SYSTEM INTERFACE "${ANYBIND_NODE_API_INCLUDE_DIR}")
   target_compile_features(anybind_include INTERFACE cxx_std_17)
 
   # anybind::anybind: anybind::headers plus what an addon needs to link against
@@ -79,6 +82,7 @@ if(NOT TARGET anybind::anybind)
   add_library(anybind_headers INTERFACE)
   add_library(anybind::anybind ALIAS anybind_headers)
   target_link_libraries(anybind_headers INTERFACE anybind_include)
+  target_compile_definitions(anybind_headers INTERFACE BUILDING_NODE_EXTENSION)
 
   if(WIN32)
     if(NOT MSVC)
@@ -88,6 +92,10 @@ if(NOT TARGET anybind::anybind)
       message(FATAL_ERROR
         "anybind: Node-API .def file not found. Install the `node-api-headers` package or "
         "set ANYBIND_NODE_API_DEF.")
+    endif()
+    if(NOT CMAKE_AR)
+      message(FATAL_ERROR
+        "anybind: CMAKE_AR is not set; cannot generate the Node-API import library.")
     endif()
 
     # Import library for the Node-API symbols, all attributed to node.exe. The
@@ -127,13 +135,18 @@ function(anybind_add_module name)
   set_target_properties(${name} PROPERTIES
     PREFIX ""
     SUFFIX ".node"
+    C_VISIBILITY_PRESET hidden
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)
   if(APPLE)
     # Node-API symbols are resolved from the host process at load time.
-    target_link_options(${name} PRIVATE -undefined dynamic_lookup)
+    target_link_options(${name} PRIVATE "SHELL:-undefined dynamic_lookup")
   elseif(WIN32)
-    target_sources(${name} PRIVATE "${ANYBIND_ROOT}/cmake/win_delay_load_hook.cc")
+    set(_anybind_delay_hook "${ANYBIND_ROOT}/cmake/win_delay_load_hook.cc")
+    target_sources(${name} PRIVATE "${_anybind_delay_hook}")
+    set_source_files_properties("${_anybind_delay_hook}" PROPERTIES
+      SKIP_UNITY_BUILD_INCLUSION ON
+      SKIP_PRECOMPILE_HEADERS ON)
   endif()
 endfunction()
 
@@ -151,11 +164,13 @@ function(anybind_add_stubgen target)
     find_program(ANYBIND_NODE_EXECUTABLE NAMES node REQUIRED)
     execute_process(
       COMMAND "${ANYBIND_NODE_EXECUTABLE}" "${_dir}/gen-fallbacks.mjs"
-              "${_dir}/recorder.cpp" "${_fallbacks}" "${ANYBIND_ROOT}"
+              "${_dir}/recorder.cpp" "${_fallbacks}" "${ANYBIND_NODE_API_INCLUDE_DIR}"
       COMMAND_ERROR_IS_FATAL ANY)
-    # Regenerate the fallbacks when the recorder gains or loses functions.
+    # Regenerate the fallbacks when the recorder or Node-API headers change.
     set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-                 "${_dir}/recorder.cpp" "${_dir}/gen-fallbacks.mjs")
+                 "${_dir}/recorder.cpp" "${_dir}/gen-fallbacks.mjs"
+                 "${ANYBIND_NODE_API_INCLUDE_DIR}/js_native_api.h"
+                 "${ANYBIND_NODE_API_INCLUDE_DIR}/node_api.h")
     add_library(anybind_stubgen_runtime STATIC
       "${_dir}/recorder.cpp" "${_dir}/main.cpp" "${_fallbacks}")
     target_link_libraries(anybind_stubgen_runtime PUBLIC anybind::headers)
@@ -167,10 +182,10 @@ function(anybind_add_stubgen target)
   get_target_property(_source_dir ${target} SOURCE_DIR)
   set(_stub_sources "")
   foreach(_src IN LISTS _sources)
-    if(_src MATCHES "win_delay_load_hook\\.cc$" OR _src MATCHES "^\\$<")
+    if(_src MATCHES "win_delay_load_hook\\.cc$")
       continue()
     endif()
-    if(NOT IS_ABSOLUTE "${_src}")
+    if(NOT _src MATCHES "^\\$<" AND NOT IS_ABSOLUTE "${_src}")
       set(_src "${_source_dir}/${_src}")
     endif()
     list(APPEND _stub_sources "${_src}")
@@ -181,13 +196,16 @@ function(anybind_add_stubgen target)
   target_link_libraries(${_exe} PRIVATE
     anybind_stubgen_runtime
     "$<FILTER:$<TARGET_PROPERTY:${target},LINK_LIBRARIES>,EXCLUDE,^anybind::anybind$>")
+  target_link_directories(${_exe} PRIVATE "$<TARGET_PROPERTY:${target},LINK_DIRECTORIES>")
   target_include_directories(${_exe} PRIVATE "$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>")
   target_compile_definitions(${_exe} PRIVATE "$<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>")
   target_compile_options(${_exe} PRIVATE "$<TARGET_PROPERTY:${target},COMPILE_OPTIONS>")
-  get_target_property(_std ${target} CXX_STANDARD)
-  if(_std)
-    set_target_properties(${_exe} PROPERTIES CXX_STANDARD ${_std})
-  endif()
+  foreach(_prop IN ITEMS CXX_STANDARD CXX_STANDARD_REQUIRED CXX_EXTENSIONS C_STANDARD)
+    get_target_property(_val ${target} ${_prop})
+    if(NOT _val STREQUAL "_val-NOTFOUND")
+      set_target_properties(${_exe} PROPERTIES ${_prop} "${_val}")
+    endif()
+  endforeach()
 endfunction()
 
 # anybind_generate_dts(<target> [OUTPUT <file>])
@@ -198,8 +216,18 @@ endfunction()
 # generated, and a build of the same project for the host produces the file.
 function(anybind_generate_dts target)
   cmake_parse_arguments(PARSE_ARGV 1 ARG "" "OUTPUT" "")
+  if(ARG_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR
+      "anybind_generate_dts(${target}): unexpected arguments: ${ARG_UNPARSED_ARGUMENTS}")
+  endif()
+  if(ARG_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR
+      "anybind_generate_dts(${target}): missing value for: ${ARG_KEYWORDS_MISSING_VALUES}")
+  endif()
   if(NOT ARG_OUTPUT)
     set(ARG_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${target}.d.ts")
+  else()
+    cmake_path(ABSOLUTE_PATH ARG_OUTPUT BASE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
   endif()
   if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
     message(STATUS
@@ -208,11 +236,18 @@ function(anybind_generate_dts target)
     return()
   endif()
   anybind_add_stubgen(${target})
+  cmake_path(GET ARG_OUTPUT PARENT_PATH _out_dir)
   add_custom_command(
     OUTPUT "${ARG_OUTPUT}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_out_dir}"
     COMMAND ${target}_stubgen "${ARG_OUTPUT}"
     DEPENDS ${target}_stubgen
     COMMENT "anybind: generating ${target}.d.ts"
     VERBATIM)
-  add_custom_target(${target}_dts ALL DEPENDS "${ARG_OUTPUT}")
+  get_target_property(_exclude ${target} EXCLUDE_FROM_ALL)
+  if(_exclude)
+    add_custom_target(${target}_dts DEPENDS "${ARG_OUTPUT}")
+  else()
+    add_custom_target(${target}_dts ALL DEPENDS "${ARG_OUTPUT}")
+  endif()
 endfunction()

@@ -17,6 +17,12 @@ foreach(addon test_basic test_defaults test_ts test_registry test_classes test_o
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/tests/stubgen>")
 endforeach()
 
+# Keep the stubgen runtime itself (recorder.cpp, main.cpp, generated fallbacks)
+# warning-free under the same strict flags as the test addons.
+target_compile_options(anybind_stubgen_runtime PRIVATE
+  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>
+  $<$<CXX_COMPILER_ID:MSVC>:/W4 /WX /utf-8>)
+
 # Stub generators whose run must fail: the suite runs them and checks the error.
 foreach(addon test_bad_default test_stubgen_unsupported test_stubgen_unbound)
   anybind_add_stubgen(${addon})
