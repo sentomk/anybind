@@ -30,6 +30,7 @@ struct type_caster<Ghost> {
 
 ANYBIND_MODULE(test_stubgen_unbound, m) {
   using namespace anybind::literals;
+  m.def("note", [] {}, anybind::doc("A 12\" quote in docs must not hide unbound types below."));
   m.def("haunt", [](Ghost g) { return g; }, "ghost"_a);
   anybind::enum_<Bound>(m, "Bound").value("/* anybind: type not registered */", Bound::Value);
   m.def("missing", [] { return Missing::Value; });
