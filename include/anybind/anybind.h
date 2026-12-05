@@ -293,8 +293,9 @@ class bytes {
 
   bytes() = default;
   explicit bytes(std::vector<uint8_t> data) noexcept : data_(std::move(data)) {}
-  bytes(const void* data, size_t size)
-      : data_(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size) {}
+  bytes(const void* data, size_t size) : data_(size) {
+    if (size > 0) std::memcpy(data_.data(), data, size);
+  }
   explicit bytes(std::string_view data) : bytes(data.data(), data.size()) {}
   explicit bytes(bytes_view data);
 

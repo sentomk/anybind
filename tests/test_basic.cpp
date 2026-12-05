@@ -61,7 +61,8 @@ ANYBIND_MODULE(test_basic, m) {
   static_assert(!std::is_move_constructible_v<anybind::module_>);
   m.def("bytesFromView", [](anybind::bytes_view v) {
     anybind::bytes copy(v);
+    if (copy.byte_length() != copy.size()) throw std::logic_error("byte_length mismatch");
     if (!copy.empty()) copy[0] = static_cast<uint8_t>(copy[0] + 1);
-    return copy.byte_length() == copy.size() ? copy : anybind::bytes{};
+    return copy;
   });
 }
