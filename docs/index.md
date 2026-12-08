@@ -76,6 +76,7 @@ export function greet(who: string): string;
 | Expose a C++ class and decide who owns what | [Classes](/guide/classes), [Ownership and Lifetime](/guide/ownership) |
 | Pass buffers without copying, or run work off the JS thread | [Binary Data](/guide/binary-data), [Async Work and Threads](/guide/async) |
 | Port an existing `node-addon-api` addon | [Migrating from node-addon-api](/migrating/node-addon-api) |
+| Install prebuilt `@anybind/*` packages | [Packages](/packages/): [`@anybind/quickjs`](/packages/quickjs), [`@anybind/lexbor`](/packages/lexbor) and [`@anybind/zxing`](/packages/zxing) |
 | Read complete bindings of real libraries | [Examples](/examples/): md4c, RE2 and zstd |
 
 </div>

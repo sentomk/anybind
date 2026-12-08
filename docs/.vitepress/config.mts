@@ -25,6 +25,7 @@ export default defineConfig({
         link: "/migrating/node-addon-api",
         activeMatch: "/migrating/",
       },
+      { text: "Packages", link: "/packages/", activeMatch: "/packages/" },
       { text: "Examples", link: "/examples/", activeMatch: "/examples/" },
       {
         text: "Project",
@@ -63,6 +64,15 @@ export default defineConfig({
         text: "Migrating",
         items: [
           { text: "From node-addon-api", link: "/migrating/node-addon-api" },
+        ],
+      },
+      {
+        text: "Packages",
+        items: [
+          { text: "Overview", link: "/packages/" },
+          { text: "@anybind/quickjs", link: "/packages/quickjs" },
+          { text: "@anybind/lexbor", link: "/packages/lexbor" },
+          { text: "@anybind/zxing", link: "/packages/zxing" },
         ],
       },
       {
