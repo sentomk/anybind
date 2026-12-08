@@ -736,7 +736,7 @@ inline void check(napi_env env, napi_status status) {
  * everything else by its type (`string`, `array`, `Date`, `Uint8Array`, or the
  * name of a bound class). Defined after the type registry.
  */
-ANYBIND_COLD inline std::string describe_value(napi_env env, napi_value value);
+inline std::string describe_value(napi_env env, napi_value value);
 
 /* The `expected <what>, got <value>` error for a JS value that does not convert. */
 ANYBIND_COLD inline type_error expected_error(napi_env env, napi_value value,
@@ -3101,7 +3101,7 @@ inline std::string describe_object(napi_env env, napi_value value) {
   return "object";
 }
 
-ANYBIND_COLD inline std::string describe_value(napi_env env, napi_value value) {
+inline std::string describe_value(napi_env env, napi_value value) {
   napi_valuetype type = napi_undefined;
   if (napi_typeof(env, value, &type) != napi_ok) return "an unknown value";
   switch (type) {
