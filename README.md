@@ -74,6 +74,11 @@ available on the documentation site at
   [Async Work and Threads](https://sentomk.github.io/anybind/guide/async) ·
   [JavaScript Values and Callbacks](https://sentomk.github.io/anybind/guide/js-values) ·
   [Errors](https://sentomk.github.io/anybind/guide/errors)
+- **Official packages (`@anybind/*`):**
+  [Packages Overview](https://sentomk.github.io/anybind/packages/)
+  ([`@anybind/quickjs`](https://sentomk.github.io/anybind/packages/quickjs),
+  [`@anybind/lexbor`](https://sentomk.github.io/anybind/packages/lexbor),
+  [`@anybind/zxing`](https://sentomk.github.io/anybind/packages/zxing))
 - **Migration and examples:**
   [Migrating from `node-addon-api`](https://sentomk.github.io/anybind/migrating/node-addon-api) ·
   [Examples](https://sentomk.github.io/anybind/examples/)
