@@ -54,7 +54,7 @@ set_target_properties(my_addon PROPERTIES
 )
 ```
 
-### `anybind_generate_dts(<target> [OUTPUT <file>])`
+### `anybind_generate_dts(<target> [OUTPUT <file>] [STRIP_RUNTIME_DTS])`
 
 Generates TypeScript declarations at build time without loading the `.node` addon:
 
@@ -64,12 +64,17 @@ Generates TypeScript declarations at build time without loading the `.node` addo
   `${CMAKE_CURRENT_BINARY_DIR}/<target>.d.ts`).
 - Registers an `ALL` target `<target>_dts` so `cmake --build` keeps the `.d.ts` up to
   date automatically.
+- **`STRIP_RUNTIME_DTS`:** optional flag that compiles `<target>` with
+  `ANYBIND_NO_RUNTIME_DTS=1`, omitting runtime declaration generation and the hidden
+  `__anybind_dts__` export from the `.node` binary to reduce compile time and binary size,
+  while `<target>_stubgen` still builds with runtime DTS enabled to emit `<file>`.
 - **Call order:** `anybind_add_stubgen` reads `<target>`'s sources, include directories,
   compile definitions, compile options and linked libraries when invoked, so call
   `anybind_generate_dts` **after** `target_link_libraries` and `target_sources`.
 - **Cross-compilation:** when `CMAKE_CROSSCOMPILING` is true and
   `CMAKE_CROSSCOMPILING_EMULATOR` is unset, generation is skipped with a status message;
-  produce the `.d.ts` from a host build of the same project.
+  produce the `.d.ts` from a host build of the same project (`STRIP_RUNTIME_DTS` still
+  applies to `<target>`).
 
 ### `anybind_add_stubgen(<target>)`
 

@@ -13,11 +13,19 @@ anybind_add_module(example example.cpp)
 anybind_generate_dts(example)  # writes ${CMAKE_CURRENT_BINARY_DIR}/example.d.ts
 ```
 
-Or specify an explicit output path:
+Or specify an explicit output path (and optionally strip runtime declaration code from the
+`.node` binary):
 
 ```cmake
-anybind_generate_dts(example OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/index.d.ts")
+anybind_generate_dts(example
+  OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/index.d.ts"
+  STRIP_RUNTIME_DTS)
 ```
+
+Passing `STRIP_RUNTIME_DTS` defines `ANYBIND_NO_RUNTIME_DTS=1` on `example` so the
+compiled `.node` addon omits runtime declaration formatting and the `__anybind_dts__`
+property (reducing compile time and binary size), while `example_stubgen` still builds
+with declarations enabled to write `index.d.ts`.
 
 ### How build-time generation works
 

@@ -58,7 +58,7 @@ All planned 0.1.0 library features are implemented:
 
 - [x] Three real libraries bound under [`examples/`](../examples/index.md): **md4c**, **RE2** and **zstd**
 - [x] CI green on Node.js 18–24, Electron, Bun and Deno across Linux, macOS and Windows
-- [ ] Published comparison with `node-addon-api`: lines of binding code, compile time, binary size, call overhead
+- [x] Published comparison with `node-addon-api`: lines of binding code, compile time, binary size, call overhead (see [Migrating from `node-addon-api`](../migrating/node-addon-api.md#benchmarks-and-comparison))
 - [x] Documentation: getting started, conversion rules, ownership guide, migration guide from `node-addon-api`
 - [x] Public API review (descriptors kept internal under `detail::ts`, `anybind::no_init`, strict character-type rejection, `package.json` exports)
 - [x] Scope locked
