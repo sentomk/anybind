@@ -147,8 +147,8 @@ with this?_ It ships only once every release criterion below is met.
   - **RE2**: classes and lifetimes
   - **zstd**: buffers, `bigint`, async
 - [x] CI green on Node.js 18–24, Electron, Bun and Deno, across Linux, macOS and Windows
-- [ ] Published comparison with `node-addon-api`: lines of binding code, compile time,
-      binary size, call overhead
+- [x] Published comparison with `node-addon-api`: lines of binding code, compile time,
+      binary size, call overhead (see `docs/migrating/node-addon-api.md#benchmarks-and-comparison`)
 - [x] Documentation: getting started, conversion rules for every type, ownership guide,
       migration guide from `node-addon-api`
 - [x] Public API review: the API shape should be stable at release, since breaking changes
