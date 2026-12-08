@@ -14,7 +14,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -29,7 +28,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -57,6 +55,25 @@
 #else
 #define ANYBIND_CHECK_THREADS 1
 #endif
+#endif
+
+/*
+ * ANYBIND_NO_RUNTIME_DTS: omit TypeScript declaration generation and the
+ * hidden `__anybind_dts__` export from the compiled `.node` addon to reduce
+ * compile time and binary size. Use together with build-time stub generation
+ * (`anybind_generate_dts`), which compiles a separate stubgen target with
+ * runtime DTS enabled. Off (0) by default.
+ */
+#ifndef ANYBIND_NO_RUNTIME_DTS
+#define ANYBIND_NO_RUNTIME_DTS 0
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+#define ANYBIND_COLD __attribute__((noinline, cold))
+#elif defined(_MSC_VER)
+#define ANYBIND_COLD __declspec(noinline)
+#else
+#define ANYBIND_COLD
 #endif
 
 namespace anybind {
@@ -642,6 +659,16 @@ class module_;
 namespace detail {
 
 template <typename T>
+constexpr T min_val(T a, T b) noexcept {
+  return b < a ? b : a;
+}
+
+template <typename T>
+constexpr T max_val(T a, T b) noexcept {
+  return a < b ? b : a;
+}
+
+template <typename T>
 using intrinsic_t = std::remove_cv_t<std::remove_reference_t<T>>;
 
 template <typename... T>
@@ -688,8 +715,7 @@ constexpr uint32_t external = 1u << 10;
 constexpr uint32_t any = ~0u;
 }  // namespace js_kind
 
-inline void check(napi_env env, napi_status status) {
-  if (status == napi_ok) return;
+ANYBIND_COLD inline void throw_napi_error(napi_env env) {
   // Must be read before any other Node-API call overwrites it.
   const napi_extended_error_info* info = nullptr;
   napi_get_last_error_info(env, &info);
@@ -700,16 +726,21 @@ inline void check(napi_env env, napi_status status) {
   throw std::runtime_error(message);
 }
 
+inline void check(napi_env env, napi_status status) {
+  if (status != napi_ok) throw_napi_error(env);
+}
+
 /*
  * Describes a JS value for the "got ..." part of an error message, without
  * running JS code: numbers, bigints, booleans, `undefined` and `null` by value,
  * everything else by its type (`string`, `array`, `Date`, `Uint8Array`, or the
  * name of a bound class). Defined after the type registry.
  */
-inline std::string describe_value(napi_env env, napi_value value);
+ANYBIND_COLD inline std::string describe_value(napi_env env, napi_value value);
 
 /* The `expected <what>, got <value>` error for a JS value that does not convert. */
-inline type_error expected_error(napi_env env, napi_value value, std::string_view what) {
+ANYBIND_COLD inline type_error expected_error(napi_env env, napi_value value,
+                                              std::string_view what) {
   return type_error("expected " + std::string(what) + ", got " + describe_value(env, value));
 }
 
@@ -801,9 +832,12 @@ template <>
 struct type_caster<bool> {
   using ts = anybind::detail::ts::boolean;
   static bool from_js(napi_env env, napi_value value) {
-    expect_type(env, value, napi_boolean, "boolean");
-    bool result;
-    check(env, napi_get_value_bool(env, value, &result));
+    bool result = false;
+    const napi_status status = napi_get_value_bool(env, value, &result);
+    if (status != napi_ok) {
+      if (status == napi_boolean_expected) throw expected_error(env, value, "boolean");
+      check(env, status);
+    }
     return result;
   }
   static napi_value to_js(napi_env env, bool value) {
@@ -827,9 +861,12 @@ struct type_caster<
                         !is_character_type_v<T> && (!std::is_integral_v<T> || sizeof(T) <= 4)>> {
   using ts = anybind::detail::ts::number;
   static T from_js(napi_env env, napi_value value) {
-    expect_type(env, value, napi_number, "number");
-    double d;
-    check(env, napi_get_value_double(env, value, &d));
+    double d = 0.0;
+    const napi_status status = napi_get_value_double(env, value, &d);
+    if (status != napi_ok) {
+      if (status == napi_number_expected) throw expected_error(env, value, "number");
+      check(env, status);
+    }
     if constexpr (std::is_integral_v<T>) {
       // Valid range is [lo, hi); NaN fails every comparison.
       constexpr int digits = std::numeric_limits<T>::digits;
@@ -879,30 +916,9 @@ struct type_caster<
  */
 template <typename T>
 T int64_from_js(napi_env env, napi_value value) {
-  napi_valuetype actual;
-  check(env, napi_typeof(env, value, &actual));
-  if (actual == napi_bigint) {
-    bool lossless = false;
-    if constexpr (std::is_signed_v<T>) {
-      int64_t result = 0;
-      check(env, napi_get_value_bigint_int64(env, value, &result, &lossless));
-      if (!lossless) {
-        throw expected_error(env, value,
-                             "a bigint from -9223372036854775808n to 9223372036854775807n");
-      }
-      return static_cast<T>(result);
-    } else {
-      uint64_t result = 0;
-      check(env, napi_get_value_bigint_uint64(env, value, &result, &lossless));
-      if (!lossless) {
-        throw expected_error(env, value, "a bigint from 0n to 18446744073709551615n");
-      }
-      return static_cast<T>(result);
-    }
-  }
-  if (actual == napi_number) {
-    double d = 0.0;
-    check(env, napi_get_value_double(env, value, &d));
+  double d = 0.0;
+  napi_status status = napi_get_value_double(env, value, &d);
+  if (status == napi_ok) {
     // Only JS safe integers [-(2^53 - 1), 2^53 - 1] convert losslessly from number.
     constexpr double max_safe = 9007199254740991.0;
     const double lo = std::is_signed_v<T> ? -max_safe : 0.0;
@@ -916,7 +932,31 @@ T int64_from_js(napi_env env, napi_value value) {
     }
     return static_cast<T>(d);
   }
-  throw expected_error(env, value, "number or bigint");
+  if (status != napi_number_expected) check(env, status);
+  bool lossless = false;
+  if constexpr (std::is_signed_v<T>) {
+    int64_t result = 0;
+    status = napi_get_value_bigint_int64(env, value, &result, &lossless);
+    if (status == napi_ok) {
+      if (!lossless) {
+        throw expected_error(env, value,
+                             "a bigint from -9223372036854775808n to 9223372036854775807n");
+      }
+      return static_cast<T>(result);
+    }
+  } else {
+    uint64_t result = 0;
+    status = napi_get_value_bigint_uint64(env, value, &result, &lossless);
+    if (status == napi_ok) {
+      if (!lossless) {
+        throw expected_error(env, value, "a bigint from 0n to 18446744073709551615n");
+      }
+      return static_cast<T>(result);
+    }
+  }
+  if (status == napi_bigint_expected) throw expected_error(env, value, "number or bigint");
+  check(env, status);
+  return T{};
 }
 
 /*
@@ -971,7 +1011,17 @@ template <>
 struct type_caster<std::string> {
   using ts = anybind::detail::ts::string;
   static std::string from_js(napi_env env, napi_value value) {
-    expect_type(env, value, napi_string, "string");
+    // Fast path: read short strings in one Node-API call without a length probe.
+    // Leaving at least 4 bytes before the NUL terminator guarantees no UTF-8 code
+    // point was truncated.
+    char buf[256];
+    size_t copied = 0;
+    const napi_status status = napi_get_value_string_utf8(env, value, buf, sizeof(buf), &copied);
+    if (status != napi_ok) {
+      if (status == napi_string_expected) throw expected_error(env, value, "string");
+      check(env, status);
+    }
+    if (copied <= sizeof(buf) - 5) return std::string(buf, copied);
     size_t length = 0;
     check(env, napi_get_value_string_utf8(env, value, nullptr, 0, &length));
     std::string result(length, '\0');
@@ -1138,7 +1188,17 @@ template <>
 struct type_caster<std::u16string> {
   using ts = anybind::detail::ts::string;
   static std::u16string from_js(napi_env env, napi_value value) {
-    expect_type(env, value, napi_string, "string");
+    // Fast path: read short UTF-16 strings in one call. Leaving at least 2 code
+    // units before the NUL terminator guarantees no surrogate pair was truncated.
+    constexpr size_t buf_units = 128;
+    char16_t buf[buf_units];
+    size_t copied = 0;
+    const napi_status status = napi_get_value_string_utf16(env, value, buf, buf_units, &copied);
+    if (status != napi_ok) {
+      if (status == napi_string_expected) throw expected_error(env, value, "string");
+      check(env, status);
+    }
+    if (copied <= buf_units - 3) return std::u16string(buf, copied);
     size_t length = 0;
     check(env, napi_get_value_string_utf16(env, value, nullptr, 0, &length));
     std::u16string result(length, u'\0');
@@ -1416,7 +1476,7 @@ Rep chrono_count_from_ms(napi_env env, double ms) {
       throw fail("milliseconds between " + format_number(env, min_ms) + " and " +
                  format_number(env, max_ms));
     }
-    const double tol = std::min(std::abs(count) * 4 * std::numeric_limits<double>::epsilon(), 1e-6);
+    const double tol = min_val(std::abs(count) * 4 * std::numeric_limits<double>::epsilon(), 1e-6);
     const bool exact = std::abs(count - whole) <= tol;
     if (!exact) throw fail("milliseconds that are a whole number of " + period_name<Period>());
     return static_cast<Rep>(whole);
@@ -1521,7 +1581,7 @@ struct type_caster<std::vector<T>> {
     uint32_t len = 0;
     check(env, napi_get_array_length(env, value, &len));
     std::vector<T> result;
-    result.reserve(std::min<uint32_t>(len, 4096));
+    result.reserve(min_val<uint32_t>(len, 4096));
     for (uint32_t i = 0; i < len; ++i) {
       napi_value elem = nullptr;
       check(env, napi_get_element(env, value, i, &elem));
@@ -2294,9 +2354,9 @@ struct map_key<K, std::enable_if_t<integer_key_v<K>>> {
     const int64_t safe = static_cast<int64_t>(max_safe);
     int64_t lo = 0;
     if constexpr (std::is_signed_v<K>) {
-      lo = std::max(-safe, static_cast<int64_t>(std::numeric_limits<K>::min()));
+      lo = max_val(-safe, static_cast<int64_t>(std::numeric_limits<K>::min()));
     }
-    const uint64_t hi = std::min(max_safe, static_cast<uint64_t>(std::numeric_limits<K>::max()));
+    const uint64_t hi = min_val(max_safe, static_cast<uint64_t>(std::numeric_limits<K>::max()));
     throw type_error("expected an integer key from " + std::to_string(lo) + " to " +
                      std::to_string(hi));
   }
@@ -2894,34 +2954,24 @@ class type_registry {
 
  public:
   /*
-   * Starting salt for this addon. `std::random_device` can throw (libstdc++ does
-   * without a usable /dev/urandom, e.g. in some sandboxes), which must not stop
-   * the addon from loading, so fall back to `fallback_salt()`.
+   * Starting salt for this addon. Mixes values that differ between addons and
+   * between runs: the address of a static object of this addon (ASLR varies it
+   * per run), a high-resolution clock, and a monotonic counter.
    */
   static uint64_t initial_salt() noexcept {
-    try {
-      std::random_device random;
-      return std::uniform_int_distribution<uint64_t>{}(random);
-    } catch (...) {
-      return fallback_salt();
-    }
-  }
-
-  /*
-   * Mixes values that differ between addons and between runs: the address of a
-   * static object of this addon (each addon has its own; ASLR varies it per
-   * run) and a high-resolution clock.
-   */
-  static uint64_t fallback_salt() noexcept {
+    static std::atomic<uint64_t> counter{0};
     uint64_t x = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(type_id<type_registry>()));
     x ^=
         static_cast<uint64_t>(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    x ^= counter.fetch_add(1, std::memory_order_relaxed) * 0x9e3779b97f4a7c15ULL;
     // splitmix64 finalizer, so nearby inputs give unrelated salts.
     x += 0x9e3779b97f4a7c15ULL;
     x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
     x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
     return x ^ (x >> 31);
   }
+
+  static uint64_t fallback_salt() noexcept { return initial_salt(); }
 
  private:
   struct registry_table {
@@ -3051,7 +3101,7 @@ inline std::string describe_object(napi_env env, napi_value value) {
   return "object";
 }
 
-inline std::string describe_value(napi_env env, napi_value value) {
+ANYBIND_COLD inline std::string describe_value(napi_env env, napi_value value) {
   napi_valuetype type = napi_undefined;
   if (napi_typeof(env, value, &type) != napi_ok) return "an unknown value";
   switch (type) {
@@ -3113,8 +3163,8 @@ struct type_caster<E, std::enable_if_t<std::is_enum_v<E>>> {
     constexpr double max_safe = 9007199254740991.0;
     using limits = std::numeric_limits<underlying>;
     // Bounds beyond the safe range are clamped to it, so they convert exactly.
-    const double lo = std::max(-max_safe, static_cast<double>(limits::min()));
-    const double hi = std::min(max_safe, static_cast<double>(limits::max()));
+    const double lo = max_val(-max_safe, static_cast<double>(limits::min()));
+    const double hi = min_val(max_safe, static_cast<double>(limits::max()));
     return number >= lo && number <= hi && std::trunc(number) == number;
   }
 
@@ -3466,7 +3516,7 @@ size_t compute_min_args([[maybe_unused]] const SlotsTuple& slots, std::index_seq
 /* === Calling C++ from JS === */
 
 /* Recreates a `js_error` as a JavaScript error of the same kind, or returns null. */
-inline napi_value make_js_error(napi_env env, const js_error& e) noexcept {
+ANYBIND_COLD inline napi_value make_js_error(napi_env env, const js_error& e) noexcept {
   napi_value msg = nullptr;
   napi_value err = nullptr;
   if (napi_create_string_utf8(env, e.message().c_str(), e.message().size(), &msg) != napi_ok) {
@@ -3541,18 +3591,65 @@ T cast_from_js(napi_env env, napi_value value) {
   }
 }
 
+/*
+ * JS value kinds `type_caster<T>` accepts: its `js_kinds` member if it declares
+ * one (when it accepts more than its TS type says), else derived from its `ts`.
+ */
+template <typename T, typename = void>
+struct caster_kinds_impl : std::integral_constant<uint32_t, ts_kinds_v<ts_of<T>>> {};
+
+template <typename T>
+struct caster_kinds_impl<T, std::void_t<decltype(type_caster<T>::js_kinds)>>
+    : std::integral_constant<uint32_t, type_caster<T>::js_kinds> {};
+
+template <typename T>
+struct caster_kinds_impl<std::optional<T>>
+    : std::integral_constant<uint32_t,
+                             caster_kinds_impl<intrinsic_t<T>>::value | js_kind::undefined> {};
+
+template <typename... Ts>
+struct caster_kinds_impl<std::variant<Ts...>>
+    : std::integral_constant<uint32_t,
+                             (uint32_t{0} | ... | caster_kinds_impl<intrinsic_t<Ts>>::value)> {};
+
+template <typename T>
+struct caster_kinds : caster_kinds_impl<intrinsic_t<T>> {};
+
+[[noreturn]] ANYBIND_COLD inline void throw_arg_type_error(const std::string* callee, size_t index,
+                                                           std::string_view name,
+                                                           const char* what) {
+  std::string message;
+  if (callee) message = *callee + "(): ";
+  message += "argument " + std::to_string(index + 1);
+  if (!name.empty()) {
+    message += " (";
+    message += name;
+    message += ')';
+  }
+  message += ": ";
+  message += what;
+  throw type_error(std::move(message));
+}
+
 template <typename A>
 storage_t<A> load_arg(napi_env env, napi_value* argv, size_t argc, size_t index,
-                      const arg_slot<storage_t<A>>& slot) {
+                      const arg_slot<storage_t<A>>& slot, const std::string* callee = nullptr) {
   using T = intrinsic_t<A>;
+  constexpr bool accepts_undefined = (caster_kinds<A>::value & js_kind::undefined) != 0;
   try {
     if constexpr (std::is_copy_constructible_v<storage_t<T>>) {
       if (slot.default_value) {
-        napi_valuetype actual = napi_undefined;
-        if (index < argc) check(env, napi_typeof(env, argv[index], &actual));
-        if (actual == napi_undefined) {
+        if (index >= argc) {
           validate_native_default<T>(env, *slot.default_value);
           return *slot.default_value;
+        }
+        if constexpr (accepts_undefined) {
+          napi_valuetype actual = napi_undefined;
+          check(env, napi_typeof(env, argv[index], &actual));
+          if (actual == napi_undefined) {
+            validate_native_default<T>(env, *slot.default_value);
+            return *slot.default_value;
+          }
         }
       }
     }
@@ -3560,9 +3657,21 @@ storage_t<A> load_arg(napi_env env, napi_value* argv, size_t argc, size_t index,
     if constexpr (mutable_class_reference_v<A>) (void)converted.mutable_value();
     return converted;
   } catch (const type_error& e) {
-    std::string prefix = "argument " + std::to_string(index + 1);
-    if (!slot.name.empty()) prefix += " (" + slot.name + ")";
-    throw type_error(prefix + ": " + e.what());
+    if constexpr (std::is_copy_constructible_v<storage_t<T>> && !accepts_undefined) {
+      if (slot.default_value && index < argc) {
+        napi_valuetype actual = napi_undefined;
+        check(env, napi_typeof(env, argv[index], &actual));
+        if (actual == napi_undefined) {
+          try {
+            validate_native_default<T>(env, *slot.default_value);
+          } catch (const type_error& ve) {
+            throw_arg_type_error(callee, index, slot.name, ve.what());
+          }
+          return *slot.default_value;
+        }
+      }
+    }
+    throw_arg_type_error(callee, index, slot.name, e.what());
   }
 }
 
@@ -3587,30 +3696,6 @@ decltype(auto) forward_arg(S& stored) {
     return std::move(stored);
   }
 }
-
-/*
- * JS value kinds `type_caster<T>` accepts: its `js_kinds` member if it declares
- * one (when it accepts more than its TS type says), else derived from its `ts`.
- */
-template <typename T, typename = void>
-struct caster_kinds_impl : std::integral_constant<uint32_t, ts_kinds_v<ts_of<T>>> {};
-
-template <typename T>
-struct caster_kinds_impl<T, std::void_t<decltype(type_caster<T>::js_kinds)>>
-    : std::integral_constant<uint32_t, type_caster<T>::js_kinds> {};
-
-template <typename T>
-struct caster_kinds_impl<std::optional<T>>
-    : std::integral_constant<uint32_t,
-                             caster_kinds_impl<intrinsic_t<T>>::value | js_kind::undefined> {};
-
-template <typename... Ts>
-struct caster_kinds_impl<std::variant<Ts...>>
-    : std::integral_constant<uint32_t,
-                             (uint32_t{0} | ... | caster_kinds_impl<intrinsic_t<Ts>>::value)> {};
-
-template <typename T>
-struct caster_kinds : caster_kinds_impl<intrinsic_t<T>> {};
 
 /* The kind of a JS value; never runs user code (no getters, no proxy traps). */
 inline uint32_t js_kind_of(napi_env env, napi_value value) {
@@ -3650,14 +3735,25 @@ std::tuple<storage_t<A>...> load_args([[maybe_unused]] napi_env env,
                                       [[maybe_unused]] napi_value* argv,
                                       [[maybe_unused]] size_t argc,
                                       [[maybe_unused]] const SlotsTuple& slots, type_list<A...>,
-                                      std::index_sequence<I...>) {
-  return std::tuple<storage_t<A>...>{load_arg<A>(env, argv, argc, I, std::get<I>(slots))...};
+                                      std::index_sequence<I...>,
+                                      [[maybe_unused]] const std::string* callee = nullptr) {
+  return std::tuple<storage_t<A>...>{
+      load_arg<A>(env, argv, argc, I, std::get<I>(slots), callee)...};
 }
 
 /* Untagged objects are never unwrapped. Each edge adjusts to its own base subobject. */
 inline instance_view find_instance(napi_env env, napi_value value, const type_info& type) {
   bool matches = false;
-  check(env, napi_check_object_type_tag(env, value, &type.tag, &matches));
+  const napi_status status = napi_check_object_type_tag(env, value, &type.tag, &matches);
+  if (status != napi_ok) {
+    if (status == napi_object_expected) return {};
+    if (status == napi_pending_exception) {
+      // Some Node-API implementations coerce via ToObject and throw on null/undefined.
+      clear_pending_exception(env);
+      return {};
+    }
+    check(env, status);
+  }
   if (matches) {
     void* native = nullptr;
     check(env, napi_unwrap(env, value, &native));
@@ -3672,6 +3768,21 @@ inline instance_view find_instance(napi_env env, napi_value value, const type_in
   return {};
 }
 
+[[noreturn]] ANYBIND_COLD inline void throw_unwrap_error(napi_env env, napi_value value,
+                                                         std::string_view type_name,
+                                                         std::string_view before,
+                                                         std::string_view after) {
+  throw type_error(std::string(before) + std::string(type_name) + std::string(after) + ", got " +
+                   describe_value(env, value));
+}
+
+inline instance_view unwrap_tagged_info(napi_env env, napi_value value, const type_info& info,
+                                        std::string_view before, std::string_view after) {
+  auto view = find_instance(env, value, info);
+  if (view.owner) return view;
+  throw_unwrap_error(env, value, info.name, before, after);
+}
+
 inline instance_view unwrap_tagged(napi_env env, napi_value value, const void* class_id,
                                    std::string_view before, std::string_view after) {
   const auto* reg = type_registry::try_get(env);
@@ -3680,18 +3791,29 @@ inline instance_view unwrap_tagged(napi_env env, napi_value value, const void* c
     throw std::runtime_error(
         "anybind: a C++ class used here is not bound with anybind::class_<T> in this environment");
   }
-  napi_valuetype kind;
-  check(env, napi_typeof(env, value, &kind));
-  if (kind == napi_object) {
-    auto view = find_instance(env, value, *info);
-    if (view.owner) return view;
-  }
-  throw type_error(std::string(before) + info->name + std::string(after) + ", got " +
-                   describe_value(env, value));
+  return unwrap_tagged_info(env, value, *info, before, after);
 }
 
 inline instance_view unwrap_instance(napi_env env, napi_value self, const void* class_id) {
   return unwrap_tagged(env, self, class_id, "expected this to be ", "");
+}
+
+[[noreturn]] ANYBIND_COLD inline void throw_receiver_error(napi_env env, napi_value self,
+                                                           std::string_view type_name,
+                                                           std::string_view prefix) {
+  throw type_error(std::string(prefix) + "expected this to be " + std::string(type_name) +
+                   ", got " + describe_value(env, self));
+}
+
+inline instance_view unwrap_receiver(napi_env env, napi_value self, const type_info& info,
+                                     const std::string& callee, std::string_view suffix) {
+  try {
+    auto view = find_instance(env, self, info);
+    if (view.owner) return view;
+  } catch (const type_error& e) {
+    throw type_error(callee + std::string(suffix) + e.what());
+  }
+  throw_receiver_error(env, self, info.name, callee + std::string(suffix));
 }
 
 inline void attach_instance(napi_env env, napi_value self, const type_info& type,
@@ -3730,7 +3852,9 @@ inline void retain_parent(napi_env env, napi_value child, napi_value parent) {
   check(env, napi_unwrap(env, parent, &parent_native));
   auto& parents = static_cast<wrapped_instance*>(native)->parents;
   auto* owner = static_cast<wrapped_instance*>(parent_native);
-  if (std::find(parents.begin(), parents.end(), owner) != parents.end()) return;
+  for (const auto* p : parents) {
+    if (p == owner) return;
+  }
   napi_value bag, key;
   check(env, napi_get_property(env, child, type_registry::get(env).parent_key(env), &bag));
   check(env, napi_create_symbol(env, nullptr, &key));
@@ -3996,6 +4120,7 @@ struct property_accessors {
   Setter setter;
   /* `Class.property`, prefixed to receiver and setter conversion errors. */
   std::string name;
+  const type_info* receiver_info = nullptr;
 
   template <bool Write>
   static napi_value invoke(napi_env env, napi_callback_info info) {
@@ -4013,10 +4138,15 @@ struct property_accessors {
         using This = std::conditional_t<!Write && bound_traits<Getter, Owner>::const_receiver,
                                         const Owner, Owner>;
         This* instance = nullptr;
-        try {
-          instance = unwrap_instance(env, self, type_id<Owner>()).template get<This>();
-        } catch (const type_error& e) {
-          throw type_error(property.name + ": " + e.what());
+        if (property.receiver_info) {
+          instance = unwrap_receiver(env, self, *property.receiver_info, property.name, ": ")
+                         .template get<This>();
+        } else {
+          try {
+            instance = unwrap_instance(env, self, type_id<Owner>()).template get<This>();
+          } catch (const type_error& e) {
+            throw type_error(property.name + ": " + e.what());
+          }
         }
         return property.template call<Write>(env, self, argc, value, *instance);
       }
@@ -4093,15 +4223,43 @@ struct constructor_call {
 #pragma warning(pop)
 #endif
 
+[[noreturn]] ANYBIND_COLD inline void throw_call_type_error(const std::string* callee,
+                                                            std::string_view message) {
+  if (callee) throw type_error(*callee + "(): " + std::string(message));
+  throw type_error(std::string(message));
+}
+
+[[noreturn]] ANYBIND_COLD inline void throw_min_args_error(const std::string* callee,
+                                                           size_t min_args, size_t argc) {
+  std::string message;
+  if (callee) message = *callee + "(): ";
+  message += "expected at least " + std::to_string(min_args) +
+             (min_args == 1 ? " argument, got " : " arguments, got ") + std::to_string(argc);
+  throw type_error(std::move(message));
+}
+
 /* One bound C++ callable, as one overload of a JS function. */
 struct overload_base {
+  /*
+   * Converts the arguments and, if every one converts, calls the function and
+   * stores its JS result. When `mismatch` is non-null (multi-overload dispatch),
+   * a conversion TypeError is reported through `mismatch` and returns false;
+   * otherwise it throws directly (prefixing `*callee + "(): "` if non-null).
+   * Errors from the function body itself, including TypeErrors, always propagate.
+   */
+  using exec_fn_t = bool (*)(overload_base*, napi_env, call_receiver, napi_value*, size_t,
+                             const std::string*, napi_value*, std::string*);
+
   size_t min_args = 0;
   size_t arity = 0;
+#if !ANYBIND_NO_RUNTIME_DTS
   /* TypeScript parameter list and return type, e.g. `(x: number): number`, for error messages. */
   std::string signature;
   /* JSDoc comment body for this signature: its summary and `@param` tags. */
   std::string jsdoc;
+#endif
   bool requires_mutable_receiver = false;
+  exec_fn_t exec = nullptr;
   /* JS value kinds each parameter accepts; `undefined` too if it has a default. */
   std::vector<uint32_t> param_kinds;
 
@@ -4118,15 +4276,6 @@ struct overload_base {
   overload_base(const overload_base&) = delete;
   overload_base& operator=(const overload_base&) = delete;
   virtual ~overload_base() = default;
-
-  /*
-   * Converts the arguments and, if every one converts, calls the function and
-   * stores its JS result. A TypeError while converting means "this overload
-   * does not match": it is reported through `mismatch` instead of thrown.
-   * Errors from the function body itself, including TypeErrors, propagate.
-   */
-  virtual bool try_call(napi_env env, call_receiver receiver, napi_value* argv, size_t argc,
-                        napi_value* result, std::string* mismatch) = 0;
 };
 
 template <typename Call, typename Args = typename Call::args>
@@ -4146,6 +4295,7 @@ struct overload_record<Call, type_list<A...>> final : overload_base {
       : call{std::forward<F>(fn)}, slots(std::move(arg_slots)) {
     min_args = min;
     arity = sizeof...(A);
+    exec = &execute;
     param_kinds = kinds_of(indices{});
   }
 
@@ -4161,30 +4311,52 @@ struct overload_record<Call, type_list<A...>> final : overload_base {
     return call(env, receiver, forward_arg<A>(std::get<I>(values))...);
   }
 
-  bool try_call(napi_env env, call_receiver receiver, napi_value* argv, size_t argc,
-                napi_value* result, std::string* mismatch) override {
-    if (requires_mutable_receiver && receiver.native.owner->read_only) {
-      *mismatch = read_only_message;
-      return false;
+  static bool execute(overload_base* base, napi_env env, call_receiver receiver, napi_value* argv,
+                      size_t argc, const std::string* callee, napi_value* result,
+                      std::string* mismatch) {
+    auto* self = static_cast<overload_record*>(base);
+    if (self->requires_mutable_receiver && receiver.native.owner->read_only) {
+      if (mismatch) {
+        *mismatch = read_only_message;
+        return false;
+      }
+      throw_call_type_error(callee, read_only_message);
     }
-    if (argc < min_args) {
-      *mismatch = "expected at least " + std::to_string(min_args) +
-                  (min_args == 1 ? " argument, got " : " arguments, got ") + std::to_string(argc);
-      return false;
+    if constexpr (sizeof...(A) == 0) {
+      (void)argv;
+      (void)argc;
+      (void)callee;
+      (void)mismatch;
+      *result = self->call(env, receiver);
+      return true;
+    } else {
+      if (argc < self->min_args) {
+        if (mismatch) {
+          *mismatch = "expected at least " + std::to_string(self->min_args) +
+                      (self->min_args == 1 ? " argument, got " : " arguments, got ") +
+                      std::to_string(argc);
+          return false;
+        }
+        throw_min_args_error(callee, self->min_args, argc);
+      }
+      // Extra arguments are ignored, as in JavaScript functions: TypeScript allows
+      // passing this function as a callback that receives more arguments (e.g.
+      // `array.map(fn)` also passes the index and the array).
+      if (argc > sizeof...(A)) argc = sizeof...(A);
+      std::optional<values_t> values;
+      try {
+        values.emplace(
+            load_args(env, argv, argc, self->slots, type_list<A...>{}, indices{}, callee));
+      } catch (const type_error& e) {
+        if (mismatch) {
+          *mismatch = e.what();
+          return false;
+        }
+        throw;
+      }
+      *result = self->invoke_converted(env, receiver, *values, indices{});
+      return true;
     }
-    // Extra arguments are ignored, as in JavaScript functions: TypeScript allows
-    // passing this function as a callback that receives more arguments (e.g.
-    // `array.map(fn)` also passes the index and the array).
-    if (argc > arity) argc = arity;
-    std::optional<values_t> values;
-    try {
-      values.emplace(load_args(env, argv, argc, slots, type_list<A...>{}, indices{}));
-    } catch (const type_error& e) {
-      *mismatch = e.what();
-      return false;
-    }
-    *result = invoke_converted(env, receiver, *values, indices{});
-    return true;
   }
 
   /* JS entry point when this callable is the only one behind a JS function. */
@@ -4197,8 +4369,7 @@ struct overload_record<Call, type_list<A...>> final : overload_base {
       check(env, napi_get_cb_info(env, info, &argc, argv, nullptr, &data));
       auto* record = static_cast<overload_record*>(data);
       napi_value result = nullptr;
-      std::string mismatch;
-      if (!record->try_call(env, {}, argv, argc, &result, &mismatch)) throw type_error(mismatch);
+      execute(record, env, {}, argv, argc, nullptr, &result, nullptr);
       return result;
     });
   }
@@ -4223,13 +4394,22 @@ struct overload_record<Call, type_list<A...>> final : overload_base {
 struct overload_set {
   /* How errors name the callee: `fn`, `Class.method` or `new Class`. */
   std::string name;
-  const void* receiver_type = nullptr;  // Set only for instance methods.
+  const type_info* receiver_info = nullptr;  // Set only for instance methods.
+  overload_base* single_overload = nullptr;
+  overload_base::exec_fn_t single_fn = nullptr;
   std::vector<std::unique_ptr<overload_base>> overloads;
   size_t max_arity = 0;
 
   void add(std::unique_ptr<overload_base> overload) {
     overloads.push_back(std::move(overload));
-    max_arity = std::max(max_arity, overloads.back()->arity);
+    max_arity = max_val(max_arity, overloads.back()->arity);
+    if (overloads.size() == 1) {
+      single_overload = overloads[0].get();
+      single_fn = single_overload->exec;
+    } else {
+      single_overload = nullptr;
+      single_fn = nullptr;
+    }
   }
 
   static napi_value invoke(napi_env env, napi_callback_info info) {
@@ -4285,33 +4465,44 @@ struct overload_set {
     napi_value self = nullptr;
     check(env, napi_get_cb_info(env, info, &argc, inline_argv, &self, &data));
     auto* set = static_cast<overload_set*>(data);
-    napi_value* argv = inline_argv;
-    std::vector<napi_value> heap_argv;
     if (set->max_arity > inline_capacity) {
-      heap_argv.resize(set->max_arity);
-      size_t capacity = set->max_arity;
-      check(env, napi_get_cb_info(env, info, &capacity, heap_argv.data(), nullptr, nullptr));
-      argv = heap_argv.data();
+      return invoke_overloads_large(env, info, set, self, argc);
     }
     call_receiver receiver{self, {}};
-    if (set->receiver_type) {
-      try {
-        receiver.native = unwrap_instance(env, self, set->receiver_type);
-      } catch (const type_error& e) {
-        throw type_error(set->name + "(): " + e.what());
-      }
+    if (set->receiver_info) {
+      receiver.native = unwrap_receiver(env, self, *set->receiver_info, set->name, "(): ");
     }
-    return set->dispatch(env, receiver, argv, argc);
+    if (set->single_fn) {
+      napi_value result = nullptr;
+      set->single_fn(set->single_overload, env, receiver, inline_argv, argc, &set->name, &result,
+                     nullptr);
+      return result;
+    }
+    return set->dispatch_multi(env, receiver, inline_argv, argc);
   }
 
-  napi_value dispatch(napi_env env, call_receiver receiver, napi_value* argv, size_t argc) {
-    napi_value result = nullptr;
-    if (overloads.size() == 1) {
-      std::string mismatch;
-      if (overloads[0]->try_call(env, receiver, argv, argc, &result, &mismatch)) return result;
-      throw type_error(name + "(): " + mismatch);
+  ANYBIND_COLD static napi_value invoke_overloads_large(napi_env env, napi_callback_info info,
+                                                        overload_set* set, napi_value self,
+                                                        size_t argc) {
+    std::vector<napi_value> heap_argv(set->max_arity);
+    size_t capacity = set->max_arity;
+    check(env, napi_get_cb_info(env, info, &capacity, heap_argv.data(), nullptr, nullptr));
+    call_receiver receiver{self, {}};
+    if (set->receiver_info) {
+      receiver.native = unwrap_receiver(env, self, *set->receiver_info, set->name, "(): ");
     }
+    if (set->single_fn) {
+      napi_value result = nullptr;
+      set->single_fn(set->single_overload, env, receiver, heap_argv.data(), argc, &set->name,
+                     &result, nullptr);
+      return result;
+    }
+    return set->dispatch_multi(env, receiver, heap_argv.data(), argc);
+  }
 
+  ANYBIND_COLD napi_value dispatch_multi(napi_env env, call_receiver receiver, napi_value* argv,
+                                         size_t argc) {
+    napi_value result = nullptr;
     std::vector<size_t> order;
     order.reserve(overloads.size());
     for (size_t i = 0; i < overloads.size(); ++i) {
@@ -4321,9 +4512,17 @@ struct overload_set {
     for (size_t i = 0; i < overloads.size(); ++i) {
       if (argc > overloads[i]->arity) order.push_back(i);
     }
-    std::stable_sort(
-        order.begin() + static_cast<ptrdiff_t>(taking_all), order.end(),
-        [this](size_t a, size_t b) { return overloads[a]->arity > overloads[b]->arity; });
+    // Stable insertion sort by descending arity for extra-argument overloads.
+    for (size_t i = taking_all + 1; i < order.size(); ++i) {
+      const size_t key = order[i];
+      const size_t key_arity = overloads[key]->arity;
+      size_t j = i;
+      while (j > taking_all && overloads[order[j - 1]]->arity < key_arity) {
+        order[j] = order[j - 1];
+        --j;
+      }
+      order[j] = key;
+    }
 
     // Overloads whose parameter kinds fit the arguments go first. Checking kinds
     // runs no user code, so a later argument of the wrong kind no longer makes an
@@ -4333,15 +4532,29 @@ struct overload_set {
     const size_t checked = argc < max_arity ? argc : max_arity;
     std::vector<uint32_t> arg_kinds(checked);
     for (size_t i = 0; i < checked; ++i) arg_kinds[i] = js_kind_of(env, argv[i]);
-    std::stable_partition(order.begin(), order.end(), [&](size_t i) {
-      return overloads[i]->kinds_match(arg_kinds.data(), checked);
-    });
+    std::vector<size_t> partitioned;
+    partitioned.reserve(order.size());
+    for (size_t i : order) {
+      if (overloads[i]->kinds_match(arg_kinds.data(), checked)) partitioned.push_back(i);
+    }
+    for (size_t i : order) {
+      if (!overloads[i]->kinds_match(arg_kinds.data(), checked)) partitioned.push_back(i);
+    }
+    order.swap(partitioned);
 
     std::vector<std::string> mismatches(overloads.size());
     for (size_t i : order) {
-      if (overloads[i]->try_call(env, receiver, argv, argc, &result, &mismatches[i])) return result;
+      if (overloads[i]->exec(overloads[i].get(), env, receiver, argv, argc, nullptr, &result,
+                             &mismatches[i])) {
+        return result;
+      }
     }
     std::string message = name + "(): no overload matches the arguments:";
+#if ANYBIND_NO_RUNTIME_DTS
+    for (size_t i = 0; i < overloads.size(); ++i) {
+      message += "\n  overload " + std::to_string(i + 1) + ": " + mismatches[i];
+    }
+#else
     const type_registry* registry = type_registry::try_get(env);
     for (size_t i = 0; i < overloads.size(); ++i) {
       message +=
@@ -4349,6 +4562,7 @@ struct overload_set {
           resolve_bound_placeholders(overloads[i]->signature, registry, signature_use::diagnostic) +
           "\n    " + mismatches[i];
     }
+#endif
     throw type_error(message);
   }
 };
@@ -4404,7 +4618,13 @@ std::string ts_parameters(type_list<A...>, [[maybe_unused]] const SlotsTuple& sl
     if (i > 0) s += ", ";
     const std::string base = ts_param_name(slot.name, i);
     std::string param = base;
-    for (size_t n = 2; std::find(used.begin(), used.end(), param) != used.end(); ++n) {
+    auto is_used = [&](const std::string& candidate) {
+      for (const auto& u : used) {
+        if (u == candidate) return true;
+      }
+      return false;
+    };
+    for (size_t n = 2; is_used(param); ++n) {
       param = base + "_" + std::to_string(n);
     }
     s += param;
@@ -4439,7 +4659,8 @@ std::string ts_parameters(type_list<A...>, [[maybe_unused]] const SlotsTuple& sl
 
 /* Build the argument conversion and declaration from the same parameter slots. */
 template <typename Call, typename F, typename... A, typename... Extra>
-std::unique_ptr<overload_base> make_overload(type_list<A...> args, F&& fn, const ts_context& ctx,
+std::unique_ptr<overload_base> make_overload(type_list<A...> args, F&& fn,
+                                             [[maybe_unused]] const ts_context& ctx,
                                              Extra&&... extra) {
   static_assert(!(std::is_same_v<std::decay_t<Extra>, doc> || ...),
                 "anybind::doc must come directly after the bound callable or init<...>");
@@ -4450,11 +4671,15 @@ std::unique_ptr<overload_base> make_overload(type_list<A...> args, F&& fn, const
   auto slots = make_arg_slots(args, std::forward<Extra>(extra)...);
   using indices = std::index_sequence_for<A...>;
   const size_t min = compute_min_args(slots, indices{});
+#if !ANYBIND_NO_RUNTIME_DTS
   std::string param_docs;
   auto signature = ts_parameters(args, slots, min, indices{}, param_docs, ctx);
+#endif
   auto record = std::make_unique<overload_record<Call>>(std::forward<F>(fn), std::move(slots), min);
+#if !ANYBIND_NO_RUNTIME_DTS
   record->signature = std::move(signature);
   record->jsdoc = std::move(param_docs);
+#endif
   return record;
 }
 
@@ -5008,6 +5233,34 @@ struct type_caster<T, std::enable_if_t<anybind::struct_traits<T>::is_specialized
     check(env, napi_has_own_property(env, obj, js_key, &own));
     napi_value js_val = nullptr;
     check(env, napi_get_property(env, obj, js_key, &js_val));
+    auto handle_missing = [&]() {
+      if constexpr (traits_t::has_defaults) {
+        // Keep the C++ default member initializer from `T out{}`.
+        validate_field(env, out, f);
+      } else if constexpr (Field::is_optional) {
+        out.*(f.ptr) = std::nullopt;
+      } else {
+        throw type_error(std::string("property '") + raw_name + "': missing required property");
+      }
+    };
+    constexpr bool accepts_undefined = std::is_same_v<ValT, anybind::value> ||
+                                       (caster_kinds<ValT>::value & js_kind::undefined) != 0;
+    if constexpr (!accepts_undefined) {
+      if (own) {
+        try {
+          out.*(f.ptr) = type_caster<ValT>::from_js(env, js_val);
+          return;
+        } catch (const type_error& e) {
+          napi_valuetype val_type = napi_undefined;
+          check(env, napi_typeof(env, js_val, &val_type));
+          if (val_type == napi_undefined) {
+            handle_missing();
+            return;
+          }
+          throw type_error(std::string("property '") + raw_name + "': " + e.what());
+        }
+      }
+    }
     napi_valuetype val_type = napi_undefined;
     check(env, napi_typeof(env, js_val, &val_type));
     // Inherited properties count (e.g. getters on a class prototype), except
@@ -5026,16 +5279,8 @@ struct type_caster<T, std::enable_if_t<anybind::struct_traits<T>::is_specialized
           val_type == napi_undefined || (!own && inherited_from_object_prototype(env, obj, js_key));
     }
     if (missing) {
-      if constexpr (traits_t::has_defaults) {
-        // Keep the C++ default member initializer from `T out{}`.
-        validate_field(env, out, f);
-        return;
-      } else if constexpr (Field::is_optional) {
-        out.*(f.ptr) = std::nullopt;
-        return;
-      } else {
-        throw type_error(std::string("property '") + raw_name + "': missing required property");
-      }
+      handle_missing();
+      return;
     }
     try {
       out.*(f.ptr) = type_caster<ValT>::from_js(env, js_val);
@@ -6067,7 +6312,11 @@ class module_ {
       if (!f) throw std::invalid_argument("anybind: null function pointer");
     }
     auto record = make_function<void>(std::forward<Func>(f), std::forward<Extra>(extra)...);
+#if !ANYBIND_NO_RUNTIME_DTS
     detail::jsdoc_prepend_summary(record->jsdoc, summary.text);
+#else
+    (void)summary;
+#endif
     return add_function(name, std::move(record));
   }
 
@@ -6083,33 +6332,50 @@ class module_ {
   template <typename E>
   friend class enum_;
 
-  module_& add_function(const char* name, std::unique_ptr<detail::overload_base> record) {
+  ANYBIND_COLD module_& add_function(const char* name,
+                                     std::unique_ptr<detail::overload_base> record) {
     if (!name) throw std::invalid_argument("anybind: export name cannot be null");
     const std::string export_name = name;
     check_export_name(export_name);
-    auto it = std::find_if(entries_.begin(), entries_.end(),
-                           [&](const export_entry& e) { return e.name == export_name; });
-    if (it == entries_.end()) {
+    export_entry* found = nullptr;
+    for (auto& e : entries_) {
+      if (e.name == export_name) {
+        found = &e;
+        break;
+      }
+    }
+    if (!found) {
       auto set = std::make_unique<detail::overload_set>();
       set->name = export_name;
+#if !ANYBIND_NO_RUNTIME_DTS
       signature_decl sig{record->signature, record->jsdoc};
+#endif
       set->add(std::move(record));
       detail::overload_set* raw_set = set.get();
       napi_value fn = detail::create_js_function(env_, export_name.c_str(), std::move(set));
+#if !ANYBIND_NO_RUNTIME_DTS
       entries_.push_back(
           {export_name, local_name_for(export_name), overload_binding{{std::move(sig)}, raw_set}});
+#else
+      entries_.push_back({export_name, {}, overload_binding{raw_set}});
+#endif
       try {
+#if !ANYBIND_NO_RUNTIME_DTS
         auto declarations = render_dts();
+#endif
         detail::define_own_property(env_, exports_, export_name.c_str(), fn);
+#if !ANYBIND_NO_RUNTIME_DTS
         dts_.swap(declarations);
+#endif
       } catch (...) {
         entries_.pop_back();
         throw;
       }
-    } else if (auto* overloads = std::get_if<overload_binding>(&it->binding)) {
+    } else if (auto* overloads = std::get_if<overload_binding>(&found->binding)) {
       append_overload(*overloads, std::move(record));
     } else {
-      const char* kind = std::holds_alternative<class_binding>(it->binding) ? "a class" : "an enum";
+      const char* kind =
+          std::holds_alternative<class_binding>(found->binding) ? "a class" : "an enum";
       throw std::runtime_error("anybind: export '" + export_name + "' is " + kind);
     }
     return *this;
@@ -6135,19 +6401,25 @@ class module_ {
         typename traits::args{}, std::forward<Func>(f), ctx, std::forward<Extra>(extra)...);
     if constexpr (!std::is_void_v<Owner>)
       record->requires_mutable_receiver = !traits::const_receiver;
+#if !ANYBIND_NO_RUNTIME_DTS
     record->signature += ": ";
     detail::ts_write_wrapped<detail::ts_of<typename traits::return_type>, detail::ts_dir::out, 0>(
         record->signature, ctx);
+#endif
     return record;
   }
 
+#if !ANYBIND_NO_RUNTIME_DTS
   struct signature_decl {
     std::string text;
     std::string jsdoc;
   };
+#endif
 
   struct overload_binding {
+#if !ANYBIND_NO_RUNTIME_DTS
     std::vector<signature_decl> signatures;
+#endif
     detail::overload_set* set;
   };
 
@@ -6159,8 +6431,10 @@ class module_ {
   };
 
   struct property_types {
+#if !ANYBIND_NO_RUNTIME_DTS
     std::string read;
     std::string write;  // Empty for a read-only property.
+#endif
   };
 
   enum class member_target { prototype, constructor };
@@ -6169,14 +6443,18 @@ class module_ {
     std::string name;
     std::variant<method_binding, property_types> binding;
     member_target target = member_target::prototype;
+#if !ANYBIND_NO_RUNTIME_DTS
     /* JSDoc comment body of a property; methods document each overload instead. */
     std::string jsdoc;
+#endif
   };
 
   struct class_binding {
     overload_binding constructors;
     std::vector<class_member> members;
+#if !ANYBIND_NO_RUNTIME_DTS
     std::string jsdoc;
+#endif
   };
 
   struct enum_member {
@@ -6204,7 +6482,9 @@ class module_ {
     return ctx;
   }
 
-  void append_overload(overload_binding& entry, std::unique_ptr<detail::overload_base> record) {
+  ANYBIND_COLD void append_overload(overload_binding& entry,
+                                    std::unique_ptr<detail::overload_base> record) {
+#if !ANYBIND_NO_RUNTIME_DTS
     entry.signatures.push_back({record->signature, record->jsdoc});
     try {
       auto declarations = render_dts();
@@ -6214,8 +6494,12 @@ class module_ {
       entry.signatures.pop_back();
       throw;
     }
+#else
+    entry.set->add(std::move(record));
+#endif
   }
 
+#if !ANYBIND_NO_RUNTIME_DTS
   /*
    * A valid identifier is declared as `export function name(...)`. A reserved
    * word (`delete`, `default`) or a name that is not an identifier (`my-fn`) is
@@ -6225,9 +6509,10 @@ class module_ {
    */
   std::string local_name_for(std::string_view export_name, bool needs_alias = false) const {
     auto taken = [&](std::string_view candidate) {
-      return std::any_of(entries_.begin(), entries_.end(), [&](const export_entry& e) {
-        return (e.local.empty() ? e.name : e.local) == candidate;
-      });
+      for (const auto& e : entries_) {
+        if ((e.local.empty() ? e.name : e.local) == candidate) return true;
+      }
+      return false;
     };
     if (!needs_alias && detail::ts_is_ident(export_name) &&
         !detail::ts_is_reserved_word(export_name) && !taken(export_name))
@@ -6242,6 +6527,7 @@ class module_ {
     for (size_t n = 2; taken(local); ++n) local = base + "_" + std::to_string(n);
     return local;
   }
+#endif
 
   static void check_export_name(std::string_view name) {
     if (name == "__anybind_dts__")
@@ -6251,11 +6537,15 @@ class module_ {
   std::string type_local_name(const char* name) const {
     if (!name || !*name) throw std::invalid_argument("anybind: a bound type needs an export name");
     check_export_name(name);
-    if (std::any_of(entries_.begin(), entries_.end(),
-                    [&](const export_entry& e) { return e.name == name; })) {
-      throw std::runtime_error("anybind: export name '" + std::string(name) +
-                               "' is already in use");
+    for (const auto& e : entries_) {
+      if (e.name == name) {
+        throw std::runtime_error("anybind: export name '" + std::string(name) +
+                                 "' is already in use");
+      }
     }
+#if ANYBIND_NO_RUNTIME_DTS
+    return {};
+#else
     // TypeScript restricts some bindings or parses them as type operators.
     // Keep the built-in Record<K, V> available for dictionary signatures.
     constexpr std::string_view restricted[] = {"Record",
@@ -6307,6 +6597,7 @@ class module_ {
       if (word == name) needs_alias = true;
     }
     return local_name_for(name, needs_alias);
+#endif
   }
 
   size_t publish_type(export_entry entry, const void* id, napi_value value,
@@ -6320,12 +6611,16 @@ class module_ {
       info.shared_holder = shared_holder;
       added.type = &info;
       try {
+#if !ANYBIND_NO_RUNTIME_DTS
         auto declarations = render_dts();
+#endif
         napi_property_descriptor desc{
             added.name.c_str(),      nullptr, nullptr, nullptr, nullptr, value,
             napi_default_jsproperty, nullptr};
         detail::check(env_, napi_define_properties(env_, exports_, 1, &desc));
+#if !ANYBIND_NO_RUNTIME_DTS
         dts_.swap(declarations);
+#endif
       } catch (...) {
         registry_->unregister_type(env_, info);
         throw;
@@ -6337,11 +6632,13 @@ class module_ {
     return entries_.size() - 1;
   }
 
-  size_t add_class(const char* name, const void* id, bool shared_holder,
-                   std::unique_ptr<detail::overload_base> record, const char* summary) {
+  ANYBIND_COLD size_t add_class(const char* name, const void* id, bool shared_holder,
+                                std::unique_ptr<detail::overload_base> record,
+                                [[maybe_unused]] const char* summary) {
     auto local = type_local_name(name);
     auto constructors = std::make_unique<detail::overload_set>();
     constructors->name = std::string("new ") + name;
+#if !ANYBIND_NO_RUNTIME_DTS
     std::string jsdoc;
     detail::jsdoc_prepend_summary(jsdoc, summary);
     class_binding binding{{{}, constructors.get()}, {}, std::move(jsdoc)};
@@ -6349,6 +6646,10 @@ class module_ {
       binding.constructors.signatures.push_back({record->signature, record->jsdoc});
       constructors->add(std::move(record));
     }
+#else
+    class_binding binding{{constructors.get()}, {}};
+    if (record) constructors->add(std::move(record));
+#endif
     napi_value ctor = nullptr;
     detail::check(env_,
                   napi_define_class(env_, name, NAPI_AUTO_LENGTH, detail::overload_set::construct,
@@ -6374,15 +6675,23 @@ class module_ {
     child.base = &parent;
     registry_->instances.reindex(env_, child);
     try {
+#if !ANYBIND_NO_RUNTIME_DTS
       auto declarations = render_dts();
+#endif
       detail::link_class_prototypes(env_, child.export_ref, parent.export_ref);
+#if !ANYBIND_NO_RUNTIME_DTS
       dts_.swap(declarations);
+#endif
     } catch (...) {
       child.base = nullptr;
       child.to_base = nullptr;
       registry_->instances.reindex(env_, child);
-      auto edge = std::find(parent.derived.begin(), parent.derived.end(), &child);
-      parent.derived.erase(edge);
+      for (auto it = parent.derived.begin(); it != parent.derived.end(); ++it) {
+        if (*it == &child) {
+          parent.derived.erase(it);
+          break;
+        }
+      }
       throw;
     }
   }
@@ -6401,21 +6710,27 @@ class module_ {
     if (!name || !*name) throw std::invalid_argument("anybind: an enum value needs a name");
     auto& entry = entries_[index];
     auto& members = std::get<enum_binding>(entry.binding).members;
-    if (std::any_of(members.begin(), members.end(),
-                    [&](const enum_member& m) { return m.name == name; }))
-      throw std::invalid_argument("anybind: duplicate enum member '" + entry.name + "." + name +
-                                  "'");
+    for (const auto& m : members) {
+      if (m.name == name) {
+        throw std::invalid_argument("anybind: duplicate enum member '" + entry.name + "." + name +
+                                    "'");
+      }
+    }
     napi_value object = nullptr;
     detail::check(env_, napi_get_reference_value(env_, entry.type->export_ref, &object));
     members.push_back({name, value});
     bool inserted = false;
     try {
       inserted = entry.type->enum_values.insert(static_cast<double>(value)).second;
+#if !ANYBIND_NO_RUNTIME_DTS
       auto declarations = render_dts();
+#endif
       napi_property_descriptor desc{name,    nullptr,  nullptr,         nullptr,
                                     nullptr, js_value, napi_enumerable, nullptr};
       detail::check(env_, napi_define_properties(env_, object, 1, &desc));
+#if !ANYBIND_NO_RUNTIME_DTS
       dts_.swap(declarations);
+#endif
     } catch (...) {
       if (inserted) entry.type->enum_values.erase(static_cast<double>(value));
       members.pop_back();
@@ -6441,8 +6756,9 @@ class module_ {
     return nullptr;
   }
 
-  void define_member(export_entry& entry, class_member member, const napi_property_descriptor& desc,
-                     std::shared_ptr<void> accessors = {}) {
+  ANYBIND_COLD void define_member(export_entry& entry, class_member member,
+                                  const napi_property_descriptor& desc,
+                                  std::shared_ptr<void> accessors = {}) {
     napi_value ctor = nullptr;
     detail::check(env_, napi_get_reference_value(env_, entry.type->export_ref, &ctor));
 
@@ -6453,20 +6769,25 @@ class module_ {
     auto& members = std::get<class_binding>(entry.binding).members;
     members.push_back(std::move(member));
     try {
+#if !ANYBIND_NO_RUNTIME_DTS
       auto declarations = render_dts();
+#endif
       // A replacement prototype can expose the accessor functions even if its
       // defineProperty trap throws. Their callback data must survive that call.
       if (accessors) entry.type->accessors.push_back(std::move(accessors));
       detail::check(env_, napi_define_properties(env_, target, 1, &desc));
+#if !ANYBIND_NO_RUNTIME_DTS
       dts_.swap(declarations);
+#endif
     } catch (...) {
       members.pop_back();
       throw;
     }
   }
 
-  void add_method(size_t index, const char* name, std::unique_ptr<detail::overload_base> record,
-                  member_target target = member_target::prototype) {
+  ANYBIND_COLD void add_method(size_t index, const char* name,
+                               std::unique_ptr<detail::overload_base> record,
+                               member_target target = member_target::prototype) {
     auto& entry = entries_[index];
     if (auto* member = find_member(entry, name, target)) {
       if (auto* method = std::get_if<method_binding>(&member->binding)) {
@@ -6478,8 +6799,12 @@ class module_ {
     }
     auto set = std::make_unique<detail::overload_set>();
     set->name = entry.name + "." + name;
-    if (target == member_target::prototype) set->receiver_type = entry.type->id;
+    if (target == member_target::prototype) set->receiver_info = entry.type;
+#if !ANYBIND_NO_RUNTIME_DTS
     overload_binding binding{{{record->signature, record->jsdoc}}, set.get()};
+#else
+    overload_binding binding{set.get()};
+#endif
     set->add(std::move(record));
     auto invoke = target == member_target::constructor ? detail::overload_set::invoke_static
                                                        : detail::overload_set::invoke;
@@ -6487,12 +6812,16 @@ class module_ {
     method_binding method{std::move(binding), std::make_shared<ref<function>>(function(env_, fn))};
     napi_property_descriptor desc{
         name, nullptr, nullptr, nullptr, nullptr, fn, napi_default_method, nullptr};
+#if !ANYBIND_NO_RUNTIME_DTS
     define_member(entry, {name, std::move(method), target, {}}, desc);
+#else
+    define_member(entry, {name, std::move(method), target}, desc);
+#endif
   }
 
   template <typename Owner, typename Getter, typename Setter, typename Policy>
   void add_property(size_t index, const char* name, Getter getter, Setter setter, Policy,
-                    const char* summary = nullptr) {
+                    [[maybe_unused]] const char* summary = nullptr) {
     static_assert(!std::is_same_v<Policy, return_value_policy::reference_internal_t> ||
                       !std::is_void_v<Owner>,
                   "anybind: reference_internal requires an instance receiver");
@@ -6514,9 +6843,13 @@ class module_ {
     }
 
     using accessors = detail::property_accessors<Owner, Getter, Setter, Policy>;
+#if !ANYBIND_NO_RUNTIME_DTS
     auto ctx = ts_context();
     property_types types{
         detail::ts_format<detail::ts_of<typename G::return_type>>(detail::ts_dir::out, ctx), {}};
+#else
+    property_types types{};
+#endif
     napi_property_descriptor desc{
         name,    nullptr, nullptr,           accessors::template invoke<false>,
         nullptr, nullptr, napi_configurable, nullptr};
@@ -6530,33 +6863,47 @@ class module_ {
       if constexpr (std::is_pointer_v<Setter> || std::is_member_pointer_v<Setter>) {
         if (!setter) throw std::invalid_argument("anybind: null property setter");
       }
+#if !ANYBIND_NO_RUNTIME_DTS
       types.write = detail::ts_format<detail::ts_of<typename S::template arg_type<0>>>(
           detail::ts_dir::in, ctx);
+#endif
       desc.setter = accessors::template invoke<true>;
     }
-    auto callbacks = std::make_shared<accessors>(
-        accessors{std::move(getter), std::move(setter), entry.name + "." + name});
+    auto callbacks = std::make_shared<accessors>(accessors{std::move(getter), std::move(setter),
+                                                           entry.name + "." + name,
+                                                           is_static ? nullptr : entry.type});
     desc.data = callbacks.get();
+#if !ANYBIND_NO_RUNTIME_DTS
     std::string jsdoc;
     detail::jsdoc_prepend_summary(jsdoc, summary);
     define_member(entry, {name, std::move(types), target, std::move(jsdoc)}, desc,
                   std::move(callbacks));
+#else
+    define_member(entry, {name, std::move(types), target}, desc, std::move(callbacks));
+#endif
   }
 
+#if !ANYBIND_NO_RUNTIME_DTS
   static void append_signatures(std::string& out, std::string_view indent,
                                 const std::string& prefix, const overload_binding& binding) {
     const auto& signatures = binding.signatures;
     for (auto it = signatures.begin(); it != signatures.end(); ++it) {
       // Distinct C++ overloads can share one TypeScript signature; the first one's doc is kept.
-      auto same = [&](const signature_decl& other) { return other.text == it->text; };
-      if (std::find_if(signatures.begin(), it, same) != it) continue;
+      bool duplicate = false;
+      for (auto prev = signatures.begin(); prev != it; ++prev) {
+        if (prev->text == it->text) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) continue;
       detail::append_jsdoc(out, indent, it->jsdoc);
       out += prefix + it->text + ";\n";
     }
   }
 
-  static void append_enum(std::string& out, const export_entry& entry,
-                          const enum_binding& binding) {
+  ANYBIND_COLD static void append_enum(std::string& out, const export_entry& entry,
+                                       const enum_binding& binding) {
     const auto& name = entry.local.empty() ? entry.name : entry.local;
     out += entry.local.empty() ? "export declare const " : "declare const ";
     out += name + ": {\n";
@@ -6584,8 +6931,9 @@ class module_ {
    * members freely. Extend the base without the names the derived class declares;
    * compatible members still keep the derived class assignable to the base.
    */
-  std::string render_heritage(std::string& out, const std::string& decl,
-                              const detail::type_info& base, const class_binding& cls) const {
+  ANYBIND_COLD std::string render_heritage(std::string& out, const std::string& decl,
+                                           const detail::type_info& base,
+                                           const class_binding& cls) const {
     std::string name, instance_keys, static_keys = "\"prototype\"";
     detail::append_bound_placeholder(name, base.id);
     for (const auto& member : cls.members) {
@@ -6601,7 +6949,7 @@ class module_ {
     return " extends " + local;
   }
 
-  std::string render_dts() const {
+  ANYBIND_COLD std::string render_dts() const {
     std::string out;
     for (const auto& e : entries_) {
       if (const auto* cls = std::get_if<class_binding>(&e.binding)) {
@@ -6659,6 +7007,7 @@ class module_ {
     // them (or after their own constructors) still get their names.
     return detail::resolve_bound_placeholders(out, registry_, detail::signature_use::declaration);
   }
+#endif
 
   napi_env env_;
   napi_value exports_;
@@ -6781,7 +7130,11 @@ class class_ {
     }
     auto record =
         module_ref_.make_function<T>(std::forward<Method>(method), std::forward<Extra>(extra)...);
+#if !ANYBIND_NO_RUNTIME_DTS
     detail::jsdoc_prepend_summary(record->jsdoc, summary.text);
+#else
+    (void)summary;
+#endif
     module_ref_.add_method(index_, name, std::move(record));
     return *this;
   }
@@ -6805,7 +7158,11 @@ class class_ {
 
     auto record =
         module_ref_.make_function<void>(std::forward<Func>(f), std::forward<Extra>(extra)...);
+#if !ANYBIND_NO_RUNTIME_DTS
     detail::jsdoc_prepend_summary(record->jsdoc, summary.text);
+#else
+    (void)summary;
+#endif
     module_ref_.add_method(index_, name, std::move(record), module_::member_target::constructor);
     return *this;
   }
@@ -6898,7 +7255,11 @@ class class_ {
   template <typename... A, typename... Extra>
   static auto make_constructor(module_& m, init<A...> signature, doc summary, Extra&&... extra) {
     auto record = make_constructor(m, signature, std::forward<Extra>(extra)...);
+#if !ANYBIND_NO_RUNTIME_DTS
     detail::jsdoc_prepend_summary(record->jsdoc, summary.text);
+#else
+    (void)summary;
+#endif
     return record;
   }
 
@@ -6912,12 +7273,14 @@ inline napi_value init_module(napi_env env, napi_value exports, void (*init)(mod
   return guard(env, [&]() -> napi_value {
     module_ m(env, exports);
     init(m);
+#if !ANYBIND_NO_RUNTIME_DTS
     // Hidden (non-enumerable) property read by `anybind-stubgen`.
     napi_value dts;
     check(env, napi_create_string_utf8(env, m.dts().data(), m.dts().size(), &dts));
     napi_property_descriptor desc{"__anybind_dts__", nullptr, nullptr,      nullptr,
                                   nullptr,           dts,     napi_default, nullptr};
     check(env, napi_define_properties(env, exports, 1, &desc));
+#endif
     return exports;
   });
 }

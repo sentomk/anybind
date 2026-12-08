@@ -176,6 +176,9 @@ function(anybind_add_stubgen target)
     target_link_libraries(anybind_stubgen_runtime PUBLIC anybind::headers)
     # The Node-API functions are defined in this program, not imported.
     target_compile_definitions(anybind_stubgen_runtime PUBLIC NAPI_EXTERN=)
+    target_compile_options(anybind_stubgen_runtime PRIVATE
+      $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-O0>
+      $<$<CXX_COMPILER_ID:MSVC>:/Od>)
   endif()
 
   get_target_property(_sources ${target} SOURCES)
@@ -198,8 +201,12 @@ function(anybind_add_stubgen target)
     "$<FILTER:$<TARGET_PROPERTY:${target},LINK_LIBRARIES>,EXCLUDE,^anybind::anybind$>")
   target_link_directories(${_exe} PRIVATE "$<TARGET_PROPERTY:${target},LINK_DIRECTORIES>")
   target_include_directories(${_exe} PRIVATE "$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>")
-  target_compile_definitions(${_exe} PRIVATE "$<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>")
-  target_compile_options(${_exe} PRIVATE "$<TARGET_PROPERTY:${target},COMPILE_OPTIONS>")
+  target_compile_definitions(${_exe} PRIVATE
+    "$<FILTER:$<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>,EXCLUDE,^ANYBIND_NO_RUNTIME_DTS(=.*)?$>")
+  target_compile_options(${_exe} PRIVATE
+    "$<TARGET_PROPERTY:${target},COMPILE_OPTIONS>"
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-O0>
+    $<$<CXX_COMPILER_ID:MSVC>:/Od>)
   foreach(_prop IN ITEMS CXX_STANDARD CXX_STANDARD_REQUIRED CXX_EXTENSIONS C_STANDARD)
     get_target_property(_val ${target} ${_prop})
     if(NOT _val STREQUAL "_val-NOTFOUND")
@@ -208,14 +215,18 @@ function(anybind_add_stubgen target)
   endforeach()
 endfunction()
 
-# anybind_generate_dts(<target> [OUTPUT <file>])
+# anybind_generate_dts(<target> [OUTPUT <file>] [STRIP_RUNTIME_DTS])
 # Generates <target>'s TypeScript declarations at build time with
 # anybind_add_stubgen(), without loading the addon. OUTPUT defaults to
-# ${CMAKE_CURRENT_BINARY_DIR}/<target>.d.ts. When cross-compiling, the stub
-# generator runs through CMAKE_CROSSCOMPILING_EMULATOR; without one, nothing is
-# generated, and a build of the same project for the host produces the file.
+# ${CMAKE_CURRENT_BINARY_DIR}/<target>.d.ts. When STRIP_RUNTIME_DTS is given,
+# <target> is compiled with ANYBIND_NO_RUNTIME_DTS=1 to omit runtime declaration
+# generation and the hidden `__anybind_dts__` export from the `.node` binary
+# while <target>_stubgen still builds with runtime DTS enabled. When
+# cross-compiling, the stub generator runs through CMAKE_CROSSCOMPILING_EMULATOR;
+# without one, nothing is generated, and a build of the same project for the
+# host produces the file.
 function(anybind_generate_dts target)
-  cmake_parse_arguments(PARSE_ARGV 1 ARG "" "OUTPUT" "")
+  cmake_parse_arguments(PARSE_ARGV 1 ARG "STRIP_RUNTIME_DTS" "OUTPUT" "")
   if(ARG_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
       "anybind_generate_dts(${target}): unexpected arguments: ${ARG_UNPARSED_ARGUMENTS}")
@@ -223,6 +234,9 @@ function(anybind_generate_dts target)
   if(ARG_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR
       "anybind_generate_dts(${target}): missing value for: ${ARG_KEYWORDS_MISSING_VALUES}")
+  endif()
+  if(ARG_STRIP_RUNTIME_DTS)
+    target_compile_definitions(${target} PRIVATE ANYBIND_NO_RUNTIME_DTS=1)
   endif()
   if(NOT ARG_OUTPUT)
     set(ARG_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${target}.d.ts")

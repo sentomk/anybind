@@ -3164,4 +3164,44 @@ export function registerTests(test) {
     assert.equal(st.trackedMap({ a: { n: 1 }, b: { n: 2 } }), 2);
     assert.equal(st.trackedCopies() - before, 0);
   });
+
+  test("omits runtime DTS with ANYBIND_NO_RUNTIME_DTS while keeping build-time stubgen", () => {
+    const addon = require(
+      fileURLToPath(
+        new URL("../build/tests/test_no_dts.node", import.meta.url),
+      ),
+    );
+    assert.equal("__anybind_dts__" in addon, false);
+    assert.equal(addon.add(2, 3), 5);
+    assert.equal(addon.add(2), 3);
+    assert.equal(addon.add(2, undefined), 3);
+    assert.equal(addon.format(7), "int:7");
+    assert.equal(addon.format("ok"), "str:ok");
+    assert.throws(() => addon.format(true), {
+      name: "TypeError",
+      message:
+        /format\(\): no overload matches the arguments:[\s\S]*overload 1:/,
+    });
+    assert.equal(addon.sumPoint({ x: 1.5, y: 2.5 }), 4);
+    assert.equal(addon.colorValue(addon.Color.Green), 2);
+    assert.equal(addon.Counter.zero(), 0);
+    const c = new addon.Counter(10);
+    assert.equal(c.id(), 1);
+    assert.equal(c.add(5), 15);
+    assert.equal(c.add(), 16);
+    c.value = 42;
+    assert.equal(c.value, 42);
+
+    const dts = readFileSync(
+      fileURLToPath(
+        new URL("../build/tests/test_no_dts.d.ts", import.meta.url),
+      ),
+      "utf8",
+    );
+    assert.match(dts, /export function add\(a: number, b\?: number\): number;/);
+    assert.match(dts, /export function format\(n: number\): string;/);
+    assert.match(dts, /export function format\(s: string\): string;/);
+    assert.match(dts, /export class Counter extends/);
+    assert.match(dts, /\* Current counter value\./);
+  });
 }

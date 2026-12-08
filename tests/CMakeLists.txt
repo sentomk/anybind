@@ -17,6 +17,20 @@ foreach(addon test_basic test_defaults test_ts test_registry test_classes test_o
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/tests/stubgen>")
 endforeach()
 
+# Addon compiled with ANYBIND_NO_RUNTIME_DTS=1 via STRIP_RUNTIME_DTS while its
+# build-time stubgen still emits the full `.d.ts`.
+anybind_add_module(test_no_dts test_no_dts.cpp)
+set_target_properties(test_no_dts PROPERTIES
+  LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/tests>")
+target_compile_options(test_no_dts PRIVATE
+  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>
+  $<$<CXX_COMPILER_ID:MSVC>:/W4 /WX /utf-8>)
+anybind_generate_dts(test_no_dts
+  OUTPUT "${CMAKE_BINARY_DIR}/tests/test_no_dts.d.ts"
+  STRIP_RUNTIME_DTS)
+set_target_properties(test_no_dts_stubgen PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/tests/stubgen>")
+
 # Keep the stubgen runtime itself (recorder.cpp, main.cpp, generated fallbacks)
 # warning-free under the same strict flags as the test addons.
 target_compile_options(anybind_stubgen_runtime PRIVATE
