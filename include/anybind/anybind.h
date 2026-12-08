@@ -64,7 +64,10 @@
  * (`anybind_generate_dts`), which compiles a separate stubgen target with
  * runtime DTS enabled. Off (0) by default.
  */
-#ifndef ANYBIND_NO_RUNTIME_DTS
+#if defined(ANYBIND_STUBGEN) && ANYBIND_STUBGEN
+#undef ANYBIND_NO_RUNTIME_DTS
+#define ANYBIND_NO_RUNTIME_DTS 0
+#elif !defined(ANYBIND_NO_RUNTIME_DTS)
 #define ANYBIND_NO_RUNTIME_DTS 0
 #endif
 

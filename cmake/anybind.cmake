@@ -175,7 +175,9 @@ function(anybind_add_stubgen target)
       "${_dir}/recorder.cpp" "${_dir}/main.cpp" "${_fallbacks}")
     target_link_libraries(anybind_stubgen_runtime PUBLIC anybind::headers)
     # The Node-API functions are defined in this program, not imported.
-    target_compile_definitions(anybind_stubgen_runtime PUBLIC NAPI_EXTERN=)
+    # ANYBIND_STUBGEN keeps runtime DTS enabled even if ANYBIND_NO_RUNTIME_DTS=1
+    # is set globally via CMAKE_CXX_FLAGS or add_compile_definitions.
+    target_compile_definitions(anybind_stubgen_runtime PUBLIC NAPI_EXTERN= ANYBIND_STUBGEN=1)
     target_compile_options(anybind_stubgen_runtime PRIVATE
       $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-O0>
       $<$<CXX_COMPILER_ID:MSVC>:/Od>)
@@ -204,7 +206,7 @@ function(anybind_add_stubgen target)
   target_compile_definitions(${_exe} PRIVATE
     "$<FILTER:$<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>,EXCLUDE,^ANYBIND_NO_RUNTIME_DTS(=.*)?$>")
   target_compile_options(${_exe} PRIVATE
-    "$<TARGET_PROPERTY:${target},COMPILE_OPTIONS>"
+    "$<FILTER:$<TARGET_PROPERTY:${target},COMPILE_OPTIONS>,EXCLUDE,ANYBIND_NO_RUNTIME_DTS>"
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-O0>
     $<$<CXX_COMPILER_ID:MSVC>:/Od>)
   foreach(_prop IN ITEMS CXX_STANDARD CXX_STANDARD_REQUIRED CXX_EXTENSIONS C_STANDARD)
